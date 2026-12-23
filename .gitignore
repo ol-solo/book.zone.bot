@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.pyc
+venv/
+.venv/
+
+# Secrets
+.env
+
+# IDE
+.vscode/
+.idea/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Data
+*.xlsx
+bookzone.db
+bookzone.db-wal
+bookzone.db-shm
+
+# Логи и локальные артефакты
+*.log
+*.tmp
+*.zip

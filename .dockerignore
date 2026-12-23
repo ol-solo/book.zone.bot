@@ -1,0 +1,17 @@
+.git
+.gitignore
+__pycache__/
+*.pyc
+*.log
+*.tmp
+*.zip
+.env
+*.xlsx
+bookzone.db
+bookzone.db-wal
+bookzone.db-shm
+data/
+output/
+inbox/
+.venv/
+venv/
