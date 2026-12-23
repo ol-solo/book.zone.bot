@@ -18,7 +18,7 @@
 - Логин с `sudo` (root или пользователь из группы sudo).
 - Значения для `.env`:
   - `BOT_TOKEN` — токен от [@BotFather](https://t.me/BotFather) (у бота должен быть выключен webhook: `getWebhookInfo` → пустой `url`; по умолчанию так и есть);
-  - `GROUP_CHAT_ID` — ID группы клуба с минусом (например `-1003495246242`);
+  - `GROUP_CHAT_ID` — ID группы клуба с минусом (например `-1001234567890`);
   - `GIGACHAT_CREDENTIALS` — ключ Basic из личного кабинета GigaChat (нужен для ревью книг);
   - `GROUP_THREAD_ID` — необязательно (топик по умолчанию; проще потом задать в боте: «Голосование» → «⚙️ Топики»).
 - Исходящий доступ с ВМ: `api.telegram.org:443`, `api.giga.chat:443`, `ngw.devices.sberbank.ru:9443`,
@@ -98,7 +98,7 @@ sudo bash /opt/book-zone/deploy/setup_env.sh /opt/book-zone
 ```
 --- Telegram ---
 BOT_TOKEN (токен от @BotFather, ввод скрыт):            ← вставьте токен, Enter (символы не видны)
-GROUP_CHAT_ID (ID группы клуба, с минусом): -1003495246242
+GROUP_CHAT_ID (ID группы клуба, с минусом): -1001234567890
 GROUP_THREAD_ID (топик по умолчанию, можно пусто):      ← просто Enter
 --- GigaChat (для ревью книг) ---
 GIGACHAT_CREDENTIALS (ключ Basic …, ввод скрыт):        ← вставьте ключ, Enter
@@ -112,7 +112,7 @@ GIGACHAT_CA_FILE (сертификат Минцифры) [certs/russian_trusted_
 значения переменными окружения (попадут в историю shell — после установки очистите: `history -c`):
 
 ```bash
-sudo BOT_TOKEN='123456789:AA…' GROUP_CHAT_ID='-1003495246242' \
+sudo BOT_TOKEN='123456789:AA…' GROUP_CHAT_ID='-1001234567890' \
      GIGACHAT_CREDENTIALS='…' \
      bash /opt/book-zone/deploy/setup_env.sh /opt/book-zone --non-interactive
 ```
