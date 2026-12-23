@@ -20,6 +20,8 @@ books.xlsx остаётся только для людей: при первом 
 один раз импортируется в базу (сам файл не удаляется), а выгрузить текущие книги
 можно через export_xlsx() (команда /export в боте).
 """
+import csv
+import io
 import os
 import sqlite3
 from datetime import datetime, timedelta, timezone
@@ -180,30 +182,113 @@ def _clean_fields(fields):
     return out
 
 
+def _parse_books(rows):
+    """Итератор строк (первая — заголовок) -> список словарей книг.
+
+    Терпимо к пустым/нечисловым ячейкам; строки без названия остаются с пустым
+    title — их учитывает в «пропущено» import_books. Поля, которых нет в
+    заголовке, остаются пустыми (при импорте это «не трогать»).
+    """
+    rows = iter(rows)
+    try:
+        header = next(rows)
+    except StopIteration:
+        return []
+    index = {str(name).strip().lower(): i for i, name in enumerate(header) if name is not None}
+    out = []
+    for row in rows:
+        if row is None:
+            continue
+        raw = {col: (row[index[col]] if col in index and index[col] < len(row) else None)
+               for col in COLUMNS}
+        book = _clean_fields(raw)
+        book["title"] = str(book.get("title", "")).strip()
+        book["author"] = str(book.get("author", "")).strip()
+        book["_cols"] = {col for col in COLUMNS if col in index}
+        out.append(book)
+    return out
+
+
+def _rows_to_books(rows):
+    """То же, что _parse_books, но строки без названия отбрасываются
+    (нужно миграции из books.xlsx и чтению файла с диска)."""
+    return [b for b in _parse_books(rows) if b.get("title")]
+
+
 def _read_xlsx(path):
-    """Читает books.xlsx (терпимо к пустым/нечисловым ячейкам) -> список словарей."""
+    """Читает книги из xlsx (лист books или первый лист) -> список словарей."""
     wb = load_workbook(path, data_only=True, read_only=True)
     try:
         ws = wb[SHEET] if SHEET in wb.sheetnames else wb.worksheets[0]
-        rows = ws.iter_rows(values_only=True)
-        try:
-            header = next(rows)
-        except StopIteration:
-            return []
-        index = {str(name).strip(): i for i, name in enumerate(header) if name is not None}
-        out = []
-        for row in rows:
-            raw = {col: (row[index[col]] if col in index and index[col] < len(row) else None)
-                   for col in COLUMNS}
-            book = _clean_fields(raw)
-            book["title"] = str(book.get("title", "")).strip()
-            book["author"] = str(book.get("author", "")).strip()
-            if not book["title"]:
-                continue
-            out.append(book)
-        return out
+        return _rows_to_books(ws.iter_rows(values_only=True))
     finally:
         wb.close()
+
+
+def _read_csv(path):
+    """Читает книги из CSV (разделитель , или ;, кодировка UTF-8/BOM/CP1251)."""
+    last_error = None
+    for encoding in ("utf-8-sig", "cp1251"):
+        try:
+            with open(path, "r", encoding=encoding, newline="") as f:
+                sample = f.read(4096)
+                f.seek(0)
+                head = sample.splitlines()[0] if sample else ""
+                delimiter = ";" if head.count(";") > head.count(",") else ","
+                reader = csv.reader(f, delimiter=delimiter)
+                return _rows_to_books(reader)
+        except UnicodeDecodeError as e:
+            last_error = e
+    raise ValueError(f"не удалось прочитать CSV: {last_error}")
+
+
+def guess_import_format(filename):
+    """'xlsx' / 'csv' по расширению имени файла или None."""
+    ext = os.path.splitext(str(filename or ""))[1].lower()
+    if ext == ".xlsx":
+        return "xlsx"
+    if ext == ".csv":
+        return "csv"
+    return None
+
+
+def read_books_file(path, filename=None):
+    """Читает книги из xlsx или csv. Возвращает список книг (см. _rows_to_books)."""
+    fmt = guess_import_format(filename if filename is not None else path)
+    if fmt is None:
+        raise ValueError("поддерживаются только файлы .xlsx и .csv")
+    if fmt == "xlsx":
+        return _read_xlsx(path)
+    return _read_csv(path)
+
+
+def import_books_bytes(data, filename, path=None):
+    """Разбирает xlsx/csv из памяти и импортирует книги. Возвращает статистику."""
+    fmt = guess_import_format(filename)
+    if fmt is None:
+        raise ValueError("поддерживаются только файлы .xlsx и .csv")
+    if fmt == "xlsx":
+        wb = load_workbook(io.BytesIO(data), data_only=True, read_only=True)
+        try:
+            ws = wb[SHEET] if SHEET in wb.sheetnames else wb.worksheets[0]
+            books = _parse_books(ws.iter_rows(values_only=True))
+        finally:
+            wb.close()
+    else:
+        text = None
+        for encoding in ("utf-8-sig", "cp1251"):
+            try:
+                text = data.decode(encoding)
+                break
+            except UnicodeDecodeError:
+                continue
+        if text is None:
+            raise ValueError("не удалось определить кодировку CSV (нужен UTF-8 или CP1251)")
+        lines = text.splitlines()
+        head = lines[0] if lines else ""
+        delimiter = ";" if head.count(";") > head.count(",") else ","
+        books = _parse_books(csv.reader(lines, delimiter=delimiter))
+    return import_books(books, path=path)
 
 
 def _init(path=None):
@@ -344,6 +429,80 @@ def add_book(author, title, path=None, **fields):
         raise
     finally:
         conn.close()
+
+
+def import_books(books, path=None):
+    """Импортирует книги (список словарей, как отдаёт _parse_books).
+
+    Сопоставление по автору+названию (нормализованно): существующая книга
+    обновляется только теми полями, которые реально были в файле (пустые
+    ячейки не затирают уже сохранённые значения); новой — добавляется.
+    Возвращает {"added", "updated", "skipped", "errors"}.
+    """
+    stats = {"added": 0, "updated": 0, "skipped": 0, "errors": 0}
+    conn = _connect(path)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        existing = {}
+        for r in conn.execute("SELECT * FROM books ORDER BY id").fetchall():
+            existing[(_norm(r["author"]), _norm(r["title"]))] = _row_to_book(r)
+        now = _now()
+        for book in books:
+            title = str(book.get("title", "") or "").strip()
+            author = str(book.get("author", "") or "").strip()
+            if not title:
+                stats["skipped"] += 1
+                continue
+            cols = book.get("_cols") or set(COLUMNS)
+            key = (_norm(author), _norm(title))
+            row = existing.get(key)
+            try:
+                if row is None:
+                    data = {c: (0 if c in _BOOL_FIELDS or c == "pages" else "") for c in COLUMNS}
+                    data.update({k: v for k, v in _clean_fields(book).items() if k in cols})
+                    data["author"], data["title"] = author, title
+                    cur = conn.execute(
+                        "INSERT INTO books (author, title, country, genre, pages, read, reviewed, "
+                        "description, link, suggested_by, created_at, updated_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        tuple(data[c] for c in COLUMNS) + (now, now),
+                    )
+                    new_row = dict(data, id=cur.lastrowid)
+                    new_row["read"] = bool(data["read"])
+                    new_row["reviewed"] = bool(data["reviewed"])
+                    existing[key] = _row_to_book(new_row)
+                    stats["added"] += 1
+                else:
+                    all_fields = {k: v for k, v in _clean_fields(book).items()
+                                  if k in cols and k not in ("author", "title")}
+                    # Пустые ячейки в файле не считаем намеренным сбросом: обновляем
+                    # только заполненные поля (иначе импорт старого экспорта затирал бы
+                    # уже проставленные жанр/описание/страницы).
+                    fields = {k: v for k, v in all_fields.items() if v not in ("", 0, False)}
+                    changed = {}
+                    for k, v in fields.items():
+                        cur = row.get(k)
+                        cur_norm = bool(cur) if k in _BOOL_FIELDS else (cur if cur is not None else "")
+                        if cur_norm != v:
+                            changed[k] = v
+                    if not changed:
+                        stats["skipped"] += 1
+                        continue
+                    sets = ", ".join(f"{k} = ?" for k in changed)
+                    conn.execute(f"UPDATE books SET {sets}, updated_at = ? WHERE id = ?",
+                                 list(changed.values()) + [now, row["id"]])
+                    row.update({k: (bool(v) if k in _BOOL_FIELDS else v)
+                                for k, v in changed.items()})
+                    stats["updated"] += 1
+            except Exception:
+                stats["errors"] += 1
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    return stats
 
 
 def add_suggestion(author, title, suggested_by="", path=None):

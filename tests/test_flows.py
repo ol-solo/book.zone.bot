@@ -865,3 +865,79 @@ class BotFlowTests(unittest.IsolatedAsyncioTestCase):
             runtime._member_cache[uid] = (True, 0.0)
         await runtime.is_user_in_group(1)
         self.assertLessEqual(len(runtime._member_cache), MEMBER_CACHE_MAX)
+
+    # --- Импорт библиотеки (xlsx/csv) ---
+    async def test_import_csv_document_from_admin(self):
+        data = ("author,title,genre,pages,read\n"
+                "Герберт,Дюна,Фантастика,500,да\n"
+                "Булгаков,Мастер и Маргарита,Классика,400,\n").encode("utf-8")
+        FakeSession.put_file("imp1", data)
+        await feed(self.bot, self.dp, message=make_message(
+            1, document="books.csv", file_id="imp1", file_size=len(data)))
+        self.assertIn("📥 Импорт завершён:\n➕ добавлено: 2\n✏️ обновлено: 0",
+                      texts_of(FakeSession.sent)[-1])
+        books = storage.list_books()
+        self.assertEqual([b["title"] for b in books], ["Дюна", "Мастер и Маргарита"])
+        self.assertEqual(books[0]["pages"], 500)
+        self.assertTrue(books[0]["read"])
+
+    async def test_import_xlsx_document_updates_existing(self):
+        from openpyxl import Workbook
+        import io as _io
+        seed("Фрэнк Герберт", "Дюна", genre="Фантастика")
+        wb = Workbook()
+        ws = wb.active
+        ws.title = storage.SHEET
+        ws.append(list(storage.COLUMNS))
+        ws.append(["Фрэнк Герберт", "Дюна", "зарубежная", "Космоопера", 500, True, True,
+                   "Описание", "", "Аня"])
+        buf = _io.BytesIO()
+        wb.save(buf)
+        FakeSession.put_file("imp2", buf.getvalue())
+        await feed(self.bot, self.dp, message=make_message(
+            1, document="books.xlsx", file_id="imp2", file_size=buf.tell()))
+        self.assertIn("➕ добавлено: 0\n✏️ обновлено: 1",
+                      texts_of(FakeSession.sent)[-1])
+        row = storage.get_book(1)
+        self.assertEqual(row["genre"], "Космоопера")
+        self.assertTrue(row["reviewed"])
+        self.assertEqual(row["pages"], 500)
+
+    async def test_import_document_non_admin_rejected(self):
+        FakeSession.put_file("imp3", b"author,title\nX,Y\n")
+        await feed(self.bot, self.dp, message=make_message(3, document="books.csv",
+                                                           file_id="imp3"))
+        self.assertEqual(texts_of(FakeSession.sent),
+                         ["❌ Только администраторы группы могут загружать книги."])
+        self.assertEqual(storage.list_books(), [])
+
+    async def test_import_unsupported_extension_gives_hint(self):
+        await feed(self.bot, self.dp, message=make_message(
+            1, document="books.pdf", file_id="imp4", file_size=10))
+        self.assertIn("только .xlsx и .csv", texts_of(FakeSession.sent)[-1])
+        self.assertFalse([m for m in FakeSession.sent if type(m).__name__ == "GetFile"])
+
+    async def test_import_too_large_file_rejected(self):
+        await feed(self.bot, self.dp, message=make_message(
+            1, document="big.csv", file_id="imp5", file_size=6 * 1024 * 1024))
+        self.assertIn("файл слишком большой", texts_of(FakeSession.sent)[-1])
+
+    async def test_import_broken_file_reports_error(self):
+        FakeSession.put_file("imp6", b"not an xlsx")
+        await feed(self.bot, self.dp, message=make_message(
+            1, document="broken.xlsx", file_id="imp6", file_size=10))
+        self.assertIn("❌ Не удалось импортировать", texts_of(FakeSession.sent)[-1])
+
+    async def test_import_hint_command(self):
+        await feed(self.bot, self.dp, message=make_message(3, "/import"))
+        self.assertEqual(texts_of(FakeSession.sent),
+                         ["❌ Только администраторы группы могут загружать книги."])
+        FakeSession.sent.clear()
+        await feed(self.bot, self.dp, message=make_message(1, "/import"))
+        self.assertIn("📥 Импорт библиотеки", texts_of(FakeSession.sent)[-1])
+
+    async def test_document_does_not_break_other_commands(self):
+        """Документ не ломает обычные кнопки и текст у не-админа."""
+        await feed(self.bot, self.dp, message=make_message(3, "Голосование"))
+        self.assertIn("❌ Только администраторы группы могут использовать эту команду.",
+                      texts_of(FakeSession.sent))

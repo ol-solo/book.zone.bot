@@ -13,9 +13,10 @@ Telegram-бот книжного клуба: участники предлага
 - **Тесты** (без сети и Telegram): `python -m tests` или `python -m unittest discover -s tests`.
 - **Развёртывание на ВМ (Ubuntu)**: `deploy/INSTALL.md`; скрипты `deploy/setup_env.sh`,
   `deploy/install.sh`, `deploy/check_env.py`, `deploy/uninstall.sh`.
-- **Docker**: `Dockerfile` и `docker-compose.yml` в корне, инструкция — `DOCKER.md`
-  (`bash deploy/setup_env.sh . && docker compose up -d --build`); пошаговая инструкция для
-  развёртывания на ВМ — `VM_DEPLOY_DOCKER.md`.
+- **Docker**: `Dockerfile` и `docker-compose.yml` в корне, инструкция — `DOCKER.md`.
+  Развернуть одной командой: `bash deploy/deploy.sh` (или `bash deploy/deploy.sh /path/to/.env` —
+  взять готовый `.env`; ключи `--check-only`, `--no-check`, `--update`, `--no-build`).
+  Пошаговая инструкция для развёртывания на ВМ — `VM_DEPLOY_DOCKER.md`.
 
 ---
 
@@ -96,7 +97,7 @@ Telegram-бот книжного клуба: участники предлага
 ## 🛠 Технические особенности
 
 - **Библиотека**: `aiogram 3.x` (асинхронный Telegram-бот)
-- **Хранение данных**: SQLite (`bookzone.db`): книги с транзакциями и стабильными id, голосования (активное, история, голоса), настройки топиков. Существующий `books.xlsx` один раз импортируется при первом запуске. Выгрузка книг в Excel — команда `/export` в личке с ботом (для админов)
+- **Хранение данных**: SQLite (`bookzone.db`): книги с транзакциями и стабильными id, голосования (активное, история, голоса), настройки топиков. Существующий `books.xlsx` один раз импортируется при первом запуске. Выгрузка книг в Excel — команда `/export` в личке с ботом (для админов). Загрузка библиотеки из Excel/CSV — админ присылает боту в личку файл `.xlsx` или `.csv` (подсказка — `/import`): новые книги добавляются, существующие (по автору и названию, без учёта регистра) обновляются только заполненными полями, пустые ячейки ничего не стирают. Колонки — как в выгрузке `/export` (`author`, `title`, `country`, `genre`, `pages`, `read`, `reviewed`, `description`, `link`, `suggested_by`), обязательна только `title`; CSV — UTF-8 или CP1251, разделитель `,` или `;`
 - **Ревью книги**: GigaChat (`gigachat_meta.py`) определяет страну, жанр, страницы и описание; ссылка ищется парсингом [Яндекс.Книг](https://books.yandex.ru) без API, при отсутствии — на Флибусте (`book_links.py`)
 - **FSM**: конечные автоматы для:
   - Добавления книги

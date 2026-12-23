@@ -40,12 +40,22 @@ class FakeSession(BaseSession):
     closed_threads = set()  # message_thread_id, при отправке в которые Telegram отвечает TOPIC_CLOSED
     failed = []              # запросы, отвергнутые Telegram (в sent не попадают)
     blocked_users = set()    # user_id, которые заблокировали бота в личке
+    files = {}               # file_id -> содержимое файла (bytes) для Bot.download
+
+    @classmethod
+    def put_file(cls, file_id, data):
+        """Регистрирует файл для скачивания ботом (Bot.download по file_id)."""
+        cls.files[file_id] = data
 
     async def close(self):
         pass
 
-    async def stream_content(self, *args, **kwargs):
-        raise NotImplementedError
+    async def stream_content(self, url, **kwargs):
+        from aiogram.exceptions import TelegramBadRequest
+        file_path = url.rsplit("/", 1)[-1]
+        if file_path not in self.files:
+            raise TelegramBadRequest(method=object(), message="Bad Request: invalid file_id")
+        yield self.files[file_path]
 
     async def make_request(self, bot, method, timeout=None):
         name = type(method).__name__
@@ -133,6 +143,14 @@ class FakeSession(BaseSession):
             self.next_message_id += 1
             return Message(message_id=self.next_message_id, date=0,
                            chat={"id": method.chat_id, "type": "private"}, caption=method.caption)
+        if name == "GetFile":
+            from aiogram.types import File
+            if method.file_id not in self.files:
+                from aiogram.exceptions import TelegramBadRequest
+                self.failed.append(method)
+                raise TelegramBadRequest(method=method, message="Bad Request: invalid file_id")
+            return File(file_id=method.file_id, file_unique_id="u-" + method.file_id,
+                        file_size=len(self.files[method.file_id]), file_path=method.file_id)
         if name == "AnswerCallbackQuery":
             return True
         if name == "GetUpdates":
@@ -143,7 +161,7 @@ class FakeSession(BaseSession):
 FakeSession.sent = []
 
 
-def make_message(user_id, text=None, document=None):
+def make_message(user_id, text=None, document=None, file_id="f1", file_size=None, mime_type=None):
     data = {
         "message_id": 10,
         "date": 0,
@@ -153,7 +171,12 @@ def make_message(user_id, text=None, document=None):
     if text is not None:
         data["text"] = text
     if document is not None:
-        data["document"] = {"file_id": "f1", "file_unique_id": "u1", "file_name": document}
+        doc = {"file_id": file_id, "file_unique_id": "u1", "file_name": document}
+        if file_size is not None:
+            doc["file_size"] = file_size
+        if mime_type is not None:
+            doc["mime_type"] = mime_type
+        data["document"] = doc
     return data
 
 

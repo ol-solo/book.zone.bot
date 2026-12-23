@@ -4,7 +4,7 @@ Telegram-бот книжного клуба (aiogram 3.x) — точка вхо�
 
 Хендлеры разбиты по модулям в bot_handlers/:
   - bot_handlers/common.py — роутер личных сообщений, фильтр IsMember, FSM-состояния
-  - bot_handlers/user.py — «Библиотека», предложение книги, списки, /start, /export
+  - bot_handlers/user.py — «Библиотека», предложение книги, списки, /start, /export, /import
   - bot_handlers/admin_review.py — «Ревью книг» (GigaChat, ссылка, ручной ввод)
   - bot_handlers/voting.py — опросы (жанр / книга месяца), итоги, объявление
   - bot_handlers/topics.py — «⚙️ Топики», команда /topic в группе

@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """Общие для хендлеров вещи: роутер лички, фильтр участников, FSM, топики."""
+import io
 import time
 
 from aiogram import F, Router
@@ -152,6 +153,16 @@ def claim_callback(callback: CallbackQuery) -> bool:
         _seen_callbacks.pop(oldest, None)
     _seen_callbacks[cid] = now
     return True
+
+
+async def download_document_bytes(document, max_bytes: int = 5 * 1024 * 1024):
+    """Скачивает файл из Telegram в память. Возвращает (bytes, name) или raises ValueError."""
+    size = getattr(document, "file_size", None)
+    if size is not None and size > max_bytes:
+        raise ValueError("файл слишком большой (больше 5 МБ)")
+    buf = io.BytesIO()
+    await runtime.bot.download(document, destination=buf)
+    return buf.getvalue(), (getattr(document, "file_name", None) or "file")
 
 
 async def edit_or_answer(message: Message, text, kb=None):

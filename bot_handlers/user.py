@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Хендлеры участников: /start, библиотека, предложение книги, списки, /export."""
+"""Хендлеры участников: /start, библиотека, предложение книги, списки, /export, импорт."""
 import asyncio
 import logging
 
@@ -13,7 +13,12 @@ import keyboards
 import runtime
 import storage
 import texts
-from bot_handlers.common import AddBook, claim_callback, private_router
+from bot_handlers.common import (
+    AddBook,
+    claim_callback,
+    download_document_bytes,
+    private_router,
+)
 
 
 _READING_TITLE = "📚 Для чтения"
@@ -241,3 +246,67 @@ async def export_books(message: Message):
         return
     await message.answer_document(FSInputFile(path, filename="books.xlsx"),
                                   caption=f"📤 Экспорт книг: {len(storage.list_books())} шт.")
+
+
+@private_router.message(Command("import"), F.chat.type == "private")
+async def import_books_command(message: Message):
+    """Подсказка к импорту: как отправить файл (сам файл ловит import_books_document)."""
+    if not runtime.is_bot_admin(message.from_user.id):
+        await message.answer(texts.ADMIN_ONLY_IMPORT)
+        return
+    await message.answer(texts.IMPORT_HINT)
+
+
+def _import_result_text(stats: dict) -> str:
+    return (f"📥 Импорт завершён:\n"
+            f"➕ добавлено: {stats.get('added', 0)}\n"
+            f"✏️ обновлено: {stats.get('updated', 0)}\n"
+            f"⏭ пропущено (без изменений/по дублю): {stats.get('skipped', 0)}\n"
+            f"⚠️ ошибок в строках: {stats.get('errors', 0)}")
+
+
+@private_router.message(F.document)
+async def import_books_document(message: Message):
+    """Импорт библиотеки из присланного админом файла .xlsx или .csv.
+
+    Документ может прийти в любой момент (без /import): если файл подходящий —
+    импортируем, иначе подсказываем формат. Не-админам — отказ.
+    """
+    doc = message.document
+    if doc is None:
+        return
+    if not runtime.is_bot_admin(message.from_user.id):
+        await message.answer(texts.ADMIN_ONLY_IMPORT)
+        return
+    name = getattr(doc, "file_name", None) or ""
+    guessed = storage.guess_import_format(name)
+    if guessed is None:
+        # Telegram иногда присылает документ без имени файла — смотрим MIME-тип
+        mime = (getattr(doc, "mime_type", None) or "").lower()
+        if "spreadsheetml" in mime or "excel" in mime or "openxmlformats" in mime:
+            guessed, name = "xlsx", name or "books.xlsx"
+        elif mime == "text/csv":
+            guessed, name = "csv", name or "books.csv"
+    if guessed is None:
+        await message.answer(
+            "❌ Импорт поддерживает только .xlsx и .csv.\n"
+            "Колонки: author, title, country, genre, pages, read, reviewed, "
+            "description, link, suggested_by (как в выгрузке /export)."
+        )
+        return
+    try:
+        data, _ = await download_document_bytes(doc)
+    except ValueError as e:
+        await message.answer(f"❌ {e}")
+        return
+    except Exception as e:
+        logging.warning("Не удалось скачать файл для импорта: %s", e)
+        await message.answer(f"❌ Не удалось скачать файл: {e}")
+        return
+    try:
+        stats = await asyncio.to_thread(storage.import_books_bytes, data, name)
+    except Exception as e:
+        logging.warning("Импорт книг из %s не удался: %s", name, e)
+        await message.answer(f"❌ Не удалось импортировать «{name}»: {e}")
+        return
+    await message.answer(_import_result_text(stats))
