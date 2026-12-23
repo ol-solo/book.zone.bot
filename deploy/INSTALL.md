@@ -150,9 +150,9 @@ sudo journalctl -u bookclub-bot -f
 В логе должно быть:
 
 ```
-Бот: @book_bizone_bot (…)
+Бот: @your_bot (…)
 Бот запущен...
-Run polling for bot @book_bizone_bot …
+Run polling for bot @your_bot …
 ```
 
 Проверка в Telegram: напишите боту `/start` в личке — должна прийти кнопка «Библиотека».
@@ -208,6 +208,6 @@ sudo bash ~/book-zone/deploy/uninstall.sh --yes --keep-data   # удалить �
 | `ModuleNotFoundError` | `sudo /opt/book-zone/.venv/bin/pip install -r /opt/book-zone/requirements.txt` |
 | `GigaChat: не найден сертификат` | нет `/opt/book-zone/certs/russian_trusted_root_ca_pem.crt` — скопируйте папку `certs/` |
 | `GigaChat: нет связи` / timeout | с ВМ закрыт исходящий доступ к `api.giga.chat:443` / `ngw.devices.sberbank.ru:9443` |
-| Бот не отвечает в группе | бот должен быть в группе; без прав админа команды пишутся с `@book_bizone_bot` |
+| Бот не отвечает в группе | бот должен быть в группе; без прав админа команды пишутся с `@your_bot` |
 | Служба не стартует, `status` показывает ошибку | `sudo journalctl -u bookclub-bot -n 50 --no-pager` — там текст ошибки |
 

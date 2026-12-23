@@ -32,7 +32,7 @@ async def set_topic(message: Message):
     """Админ в нужном топике группы: /topic — слать сюда; /topic off — в общий чат;
     /topic <id> — задать топик вручную; /topic status — показать текущий.
     В группе с включённым privacy mode команда должна быть с упоминанием бота:
-    /topic@book_bizone_bot (или бота сделать админом / выключить privacy в BotFather)."""
+    /topic@<имя бота> (или бота сделать админом / выключить privacy в BotFather)."""
     if not runtime.is_bot_admin(message.from_user.id):
         return
     args = (message.text or "").split(maxsplit=1)

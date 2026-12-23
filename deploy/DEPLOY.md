@@ -94,7 +94,7 @@ crontab -e
 | `ModuleNotFoundError` | `/opt/book-zone/.venv/bin/pip install -r /opt/book-zone/requirements.txt` |
 | GigaChat: «не найден сертификат» | проверить `/opt/book-zone/certs/russian_trusted_root_ca_pem.crt` и `GIGACHAT_CA_FILE=certs/...` в `.env` |
 | GigaChat: «нет связи» / timeout | проверить исходящий доступ к `api.giga.chat:443` и `ngw.devices.sberbank.ru:9443` |
-| Бот не отвечает в группе | бот должен быть в группе; в privacy mode команды — с `@book_bizone_bot`, либо выдать админку/выключить privacy в @BotFather |
+| Бот не отвечает в группе | бот должен быть в группе; в privacy mode команды — с `@your_bot`, либо выдать админку/выключить privacy в @BotFather |
 
 ## Что лежит в `deploy/`
 

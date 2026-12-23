@@ -14,7 +14,8 @@ Telegram-бот книжного клуба: участники предлага
 - **Развёртывание на ВМ (Ubuntu)**: `deploy/INSTALL.md`; скрипты `deploy/setup_env.sh`,
   `deploy/install.sh`, `deploy/check_env.py`, `deploy/uninstall.sh`.
 - **Docker**: `Dockerfile` и `docker-compose.yml` в корне, инструкция — `DOCKER.md`
-  (`bash deploy/setup_env.sh . && docker compose up -d --build`).
+  (`bash deploy/setup_env.sh . && docker compose up -d --build`); пошаговая инструкция для
+  развёртывания на ВМ — `VM_DEPLOY_DOCKER.md`.
 
 ---
 
@@ -61,7 +62,7 @@ Telegram-бот книжного клуба: участники предлага
   топик, `/topic status` — показать. (Чтобы опросы и объявления были в разных
   топиках, используйте меню «⚙️ Топики».)
   В группе с включённым privacy mode команда должна быть с упоминанием бота
-  (`/topic@book_bizone_bot`) — либо бота нужно сделать админом группы.
+  (`/topic@your_bot`) — либо бота нужно сделать админом группы.
   Выбор сохраняется в `bookzone.db` (таблица `settings`; переменная `GROUP_THREAD_ID` в `.env` задаёт
   значение по умолчанию). Опросы «жанр» и «книга месяца» создаются в топике опросов,
   итоги приходят в тот же топик, где был опрос, объявление книги месяца — в топик
@@ -114,5 +115,5 @@ Telegram-бот книжного клуба: участники предлага
 
 1. Клонируй репозиторий:
    ```bash
-   git clone https://github.com/yourname/book-club-bot.git
-   cd book-club-bot
+   git clone https://github.com/ol-solo/book.zone.bot.git
+   cd book.zone.bot
