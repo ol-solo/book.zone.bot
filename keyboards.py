@@ -162,10 +162,16 @@ def voting_menu_kb() -> InlineKeyboardMarkup:
     ])
 
 
-def choose_book_scope_kb(chosen_genre: str) -> InlineKeyboardMarkup:
-    if chosen_genre:
+def choose_book_scope_kb(chosen_genre) -> InlineKeyboardMarkup:
+    """chosen_genre — строка (один жанр) или список жанров (при ничьей их несколько)."""
+    if isinstance(chosen_genre, (list, tuple, set)):
+        names = [str(g) for g in chosen_genre if str(g).strip()]
+    else:
+        names = [str(chosen_genre)] if chosen_genre else []
+    if names:
+        label = ", ".join(f"«{g}»" for g in names)
         rows = [
-            [InlineKeyboardButton(text=f"🎭 По жанру «{chosen_genre}»", callback_data="votebook_genre")],
+            [InlineKeyboardButton(text=f"🎭 По жанру {label}", callback_data="votebook_genre")],
             [InlineKeyboardButton(text="📚 Без жанра (все книги)", callback_data="votebook_any")],
         ]
     else:
@@ -174,6 +180,14 @@ def choose_book_scope_kb(chosen_genre: str) -> InlineKeyboardMarkup:
             [InlineKeyboardButton(text="❌ Отмена", callback_data="votebook_cancel")],
         ]
     return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def tie_rerun_kb() -> InlineKeyboardMarkup:
+    """Кнопка переголосования при ничье по книге (в личке админа)."""
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🔁 Переголосовать между лидерами",
+                              callback_data="rerun_book_tie")],
+    ])
 
 
 def topics_menu_kb() -> InlineKeyboardMarkup:

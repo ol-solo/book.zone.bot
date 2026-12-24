@@ -55,12 +55,16 @@ def _genre_options(books):
 def _book_candidates(books, genre=""):
     """Книги для голосования: прошли ревью и ещё не прочитаны.
 
-    Если жанр не задан (жанр не выбирали) — все такие книги.
+    genre — один жанр (строка) или несколько (список/кортеж): тогда подходят
+    книги любого из них (объединение). Пусто — все такие книги.
     """
-    key = _norm_genre(genre)
-    if not key:
+    if isinstance(genre, (list, tuple, set)):
+        keys = {_norm_genre(g) for g in genre if _norm_genre(g)}
+    else:
+        keys = {_norm_genre(genre)} if _norm_genre(genre) else set()
+    if not keys:
         return list(books)
-    return [book for book in books if _norm_genre(book["genre"]) == key]
+    return [book for book in books if _norm_genre(book["genre"]) in keys]
 
 
 async def _start_poll(reply, kind: str, question: str, options: list, scope: str = ""):
@@ -155,32 +159,43 @@ async def _vote_book(reply: Message):
 
     Если голосования по жанру ещё не было — предупреждаем и просим подтвердить.
     """
-    chosen = voting.get_chosen_genre()
+    chosen = voting.get_chosen_genres()
     if chosen:
+        label = ", ".join(f"«{g}»" for g in chosen)
         await reply.answer(
-            f"В таблице выбран жанр «{chosen}». Среди каких книг голосуем?",
+            f"В таблице выбран жанр {label}. Среди каких книг голосуем?",
             reply_markup=keyboards.choose_book_scope_kb(chosen),
         )
         return
     await reply.answer(
         "⚠️ Голосования по жанрам ещё не было — жанр не выбран.\n"
         "Продолжить голосование по книге месяца среди всех непрочитанных книг?",
-        reply_markup=keyboards.choose_book_scope_kb(""),
+        reply_markup=keyboards.choose_book_scope_kb([]),
     )
 
 
-async def _start_book_poll(reply: Message, genre: str):
+def _genre_label(genre):
+    """Текстовая подпись для жанра/жанров: «Фантастика» или «Фантастика», «Детектив»."""
+    if isinstance(genre, (list, tuple, set)):
+        names = [str(g) for g in genre if str(g).strip()]
+        return ", ".join(f"«{g}»" for g in names)
+    return f"«{genre}»" if genre else ""
+
+
+async def _start_book_poll(reply: Message, genre):
     candidates = _book_candidates(storage.list_books(read=False, reviewed=True), genre)
+    has_genre = bool(genre)
+    label = _genre_label(genre)
     if not candidates:
-        if genre:
-            await reply.answer(f"❌ В жанре «{genre}» нет книг, прошедших ревью и ещё не прочитанных.")
+        if has_genre:
+            await reply.answer(f"❌ В жанре {label} нет книг, прошедших ревью и ещё не прочитанных.")
         else:
             await reply.answer("❌ Нет книг, прошедших ревью и ещё не прочитанных.")
         return
     if len(candidates) < 2:
-        if genre:
+        if has_genre:
             await reply.answer(
-                f"❌ В жанре «{genre}» только одна подходящая книга — нужно минимум 2 для голосования."
+                f"❌ В жанре {label} только одна подходящая книга — нужно минимум 2 для голосования."
             )
         else:
             await reply.answer("❌ Подходящая книга только одна — нужно минимум 2 для голосования.")
@@ -204,7 +219,7 @@ async def _start_book_poll(reply: Message, genre: str):
             "title": str(book["title"]),
         })
     question = f"Какую книгу читаем в {_next_month_name()}?"
-    scope = f"в жанре «{genre}»" if genre else "без жанра (все непрочитанные книги)"
+    scope = f"в жанре {label}" if has_genre else "без жанра (все непрочитанные книги)"
     await _start_poll(reply, "book", question, options, scope=scope)
 
 
@@ -258,6 +273,41 @@ async def _finish_vote(reply: Message):
             logging.warning("Не удалось отправить итоги в группу: %s", e)
             await reply.answer(f"⚠️ Итоги не удалось отправить в группу: {e}")
     await reply.answer(formatters.clip(text, formatters.MESSAGE_LIMIT))
+    # Ничья по книге — предлагаем админу переголосовать между лидерами (только в личке)
+    if (result.get("type") == "book" and result.get("winner") is None
+            and len(result.get("leaders") or []) > 1):
+        await reply.answer(
+            "🤝 Ничья! Можно переголосовать только между лидерами:",
+            reply_markup=keyboards.tie_rerun_kb(),
+        )
+
+
+@private_router.callback_query(F.data == "rerun_book_tie")
+async def rerun_book_tie(callback: CallbackQuery):
+    """Переголосование по книге между лидерами ничьей (только админ, в личке)."""
+    if not runtime.is_bot_admin(callback.from_user.id):
+        await callback.answer(texts.ADMIN_ONLY_ACTION, show_alert=True)
+        return
+    if not claim_callback(callback):
+        await callback.answer()
+        return
+    await callback.answer()
+    res = voting.get_result("book")
+    if not res or not res.get("leaders") or len(res["leaders"]) < 2:
+        await callback.message.answer("❌ Ничьи для переголосования не найдено.")
+        return
+    options = []
+    for i in res["leaders"]:
+        opt = res["options"][i]
+        options.append({
+            "text": opt.get("text", ""),
+            "book_id": opt.get("book_id"),
+            "author": opt.get("author", ""),
+            "title": opt.get("title", ""),
+        })
+    question = f"Переголосование: какую книгу читаем в {_next_month_name()}?"
+    await _start_poll(callback.message, "book", question, options,
+                      scope="между лидерами ничьей")
 
 
 async def _view_results(reply: Message):
@@ -280,9 +330,9 @@ async def _view_results(reply: Message):
         if res:
             parts.append("")
             parts.append(_format_results(res))
-    chosen_genre = voting.get_chosen_genre()
-    if chosen_genre:
-        parts.append(f"\n🎭 Выбранный жанр: {chosen_genre}")
+    chosen_genres = voting.get_chosen_genres()
+    if chosen_genres:
+        parts.append(f"\n🎭 Выбранный жанр: {', '.join(chosen_genres)}")
     bom = voting.get_book_of_month()
     if bom:
         parts.append(f"📚 Книга месяца: {bom.get('author', '')} — {bom.get('title', '')}")
@@ -383,7 +433,7 @@ async def voting_book_choice(callback: CallbackQuery):
         except Exception:
             await callback.message.answer("❌ Голосование отменено.")
         return
-    genre = ""
+    genre = []
     if callback.data == "votebook_genre":
-        genre = voting.get_chosen_genre()
+        genre = voting.get_chosen_genres()
     await _start_book_poll(callback.message, genre)

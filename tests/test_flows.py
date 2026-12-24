@@ -679,14 +679,19 @@ class BotFlowTests(unittest.IsolatedAsyncioTestCase):
         FakeSession.poll_counts = [1, 1]
         await feed(self.bot, self.dp, callback_query=make_callback(1, "vote_finish"))
         self.assertIsNone(voting.get_result("genre")["winner"])
-        self.assertEqual(voting.get_chosen_genre(), "")
+        # при ничье по жанру применяем оба жанра-лидера
+        self.assertEqual(voting.get_chosen_genres(), ["Фантастика", "Детектив"])
+        self.assertEqual(voting.get_chosen_genre(), "Фантастика")
         self.assertIn("🤝 Ничья", "\n".join(texts_of(FakeSession.sent)))
+        self.assertIn("учитываем оба жанра", "\n".join(texts_of(FakeSession.sent)))
 
         # нулевое голосование
         await feed(self.bot, self.dp, callback_query=make_callback(1, "vote_genre"))
         FakeSession.poll_counts = [0, 0]
         await feed(self.bot, self.dp, callback_query=make_callback(1, "vote_finish"))
         self.assertTrue(any("😕 Никто не проголосовал." in t for t in texts_of(FakeSession.sent)))
+        # при нуле голосов жанров не выбрано
+        self.assertEqual(voting.get_chosen_genres(), [])
 
     async def test_vote_answer_ignores_stale_and_records_change(self):
         self._seed_vote_books()
@@ -1001,3 +1006,85 @@ class GenreNormalizationTests(unittest.TestCase):
         self.assertEqual(genres.normalize(""), "")
         for g in genres.GENRES:
             self.assertEqual(genres.canonical(g), g)
+
+
+class VoteTieTieTests(unittest.IsolatedAsyncioTestCase):
+    """Ничья по жанрам (оба жанра) и по книгам (переголосование между лидерами)."""
+
+    async def asyncSetUp(self):
+        storage.clear_all()
+        runtime.bot_admins = {1, 2}
+        runtime._member_cache.clear()
+        FakeSession.sent = []
+        FakeSession.poll_counts = None
+        FakeSession.last_poll_options = None
+        FakeSession.failed = []
+        self.bot = Bot(token=TOKEN, session=FakeSession())
+        runtime.bot = self.bot
+        self.dp = bot2.dp
+        bot2.dp.fsm.storage.storage.clear()
+
+    def _seed(self):
+        seed("A", "Фантаст 1", reviewed=True, genre="Фантастика")
+        seed("B", "Детектив 1", reviewed=True, genre="Детектив")
+        seed("C", "Детектив 2", reviewed=True, genre="Детектив")
+
+    async def test_genre_tie_applies_both_genres_to_book_poll(self):
+        self._seed()
+        voting.start_poll("genre", -100999, 1, "tg", "Жанр?",
+                          [{"text": "Фантастика", "genre": "Фантастика"},
+                           {"text": "Детектив", "genre": "Детектив"}])
+        voting.finish_poll([1, 1])  # ничья
+        self.assertEqual(voting.get_chosen_genres(), ["Фантастика", "Детектив"])
+        await feed(self.bot, self.dp, callback_query=make_callback(1, "vote_book"))
+        kb = self._last_kb()
+        self.assertIn("Фантастика", kb[0].text)
+        self.assertIn("Детектив", kb[0].text)
+        await feed(self.bot, self.dp, callback_query=make_callback(1, "votebook_genre"))
+        polls = [m for m in FakeSession.sent if type(m).__name__ == "SendPoll"]
+        self.assertEqual(len(polls), 1)
+        # объединение книг обоих жанров
+        self.assertEqual(sorted(polls[0].options),
+                         ["A — Фантаст 1", "B — Детектив 1", "C — Детектив 2"])
+
+    async def test_book_tie_offers_rerun_between_leaders(self):
+        seed("A", "Книга 1", reviewed=True, genre="Фантастика")
+        seed("B", "Книга 2", reviewed=True, genre="Фантастика")
+        seed("C", "Книга 3", reviewed=True, genre="Фантастика")
+        # жанр выбран -> просим голосование по книге, выбираем «без жанра»,
+        # чтобы все 3 книги попали в опрос
+        voting.start_poll("genre", -100999, 1, "tg", "Жанр?",
+                          [{"text": "Фантастика", "genre": "Фантастика"},
+                           {"text": "Детектив", "genre": "Детектив"}])
+        voting.finish_poll([1, 0])
+        await feed(self.bot, self.dp, callback_query=make_callback(1, "vote_book"))
+        await feed(self.bot, self.dp, callback_query=make_callback(1, "votebook_any"))
+        active = voting.get_active()
+        poll_id = active["poll_id"]
+        # Аню — за Книгу 1 (индекс 0), Олю — за Книгу 2 (индекс 1): ничья 1:1
+        await feed(self.bot, self.dp, poll_answer={
+            "poll_id": poll_id, "option_ids": [0],
+            "user": {"id": 3, "is_bot": False, "first_name": "Аня"},
+        })
+        await feed(self.bot, self.dp, poll_answer={
+            "poll_id": poll_id, "option_ids": [1],
+            "user": {"id": 1, "is_bot": False, "first_name": "Оля"},
+        })
+        FakeSession.poll_counts = [1, 1, 0]
+        await feed(self.bot, self.dp, callback_query=make_callback(1, "vote_finish"))
+        self.assertIsNone(voting.get_result("book")["winner"])
+        # кнопка переголосования — в личке админа
+        kb_msgs = [m for m in FakeSession.sent if type(m).__name__ == "SendMessage"
+                   and m.reply_markup]
+        btns = [b for row in kb_msgs[-1].reply_markup.inline_keyboard for b in row]
+        self.assertEqual([b.callback_data for b in btns], ["rerun_book_tie"])
+        # жмём — голосуем только между лидерами (Книга 1 и Книга 2)
+        await feed(self.bot, self.dp, callback_query=make_callback(1, "rerun_book_tie"))
+        polls = [m for m in FakeSession.sent if type(m).__name__ == "SendPoll"]
+        self.assertEqual(len(polls), 2)  # первый опрос + переголосование
+        self.assertEqual(sorted(polls[-1].options), ["A — Книга 1", "B — Книга 2"])
+
+    def _last_kb(self):
+        kb_msg = [m for m in FakeSession.sent if type(m).__name__ == "SendMessage"
+                  and m.reply_markup][-1]
+        return [b for row in kb_msg.reply_markup.inline_keyboard for b in row]

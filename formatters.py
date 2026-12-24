@@ -117,7 +117,10 @@ def format_results(result) -> str:
     elif any(counts):
         top = max(counts)
         leaders = [options[i].get("text", "") for i, c in enumerate(counts) if c == top and top > 0]
-        lines.append(f"🤝 Ничья: {', '.join(leaders)} — решите, что выбрать.")
+        if kind == "genre":
+            lines.append(f"🤝 Ничья: {', '.join(leaders)} — учитываем оба жанра при выборе книг.")
+        else:
+            lines.append(f"🤝 Ничья: {', '.join(leaders)} — можно переголосовать между лидерами.")
     else:
         lines.append("😕 Никто не проголосовал.")
     return "\n".join(lines)

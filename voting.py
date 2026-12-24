@@ -84,6 +84,10 @@ def _result_dict(conn, row):
             idx = int(v["option_idx"])
             if 0 <= idx < len(voters):
                 voters[idx].append(v["user_name"] or str(v["user_id"]))
+    leaders = []
+    if counts and max(counts) > 0:
+        top = max(counts)
+        leaders = [i for i, c in enumerate(counts) if c == top]
     return {
         "type": row["kind"],
         "question": row["question"],
@@ -91,6 +95,7 @@ def _result_dict(conn, row):
         "counts": counts,
         "voters": voters,
         "winner": row["winner_idx"],
+        "leaders": leaders,  # индексы вариантов с максимумом голосов (серия при ничье)
         "thread_id": row["thread_id"],
         "finished_at": row["finished_at"],
     }
@@ -301,21 +306,47 @@ def get_result(kind):
         conn.close()
 
 
-def get_chosen_genre():
-    """Жанр — победитель последнего голосования по жанру (или "")."""
+def get_chosen_genres():
+    """Жанры-победители последнего голосования по жанру (список).
+
+    Обычно один жанр. При ничьей (winner не задан, но есть лидеры) — все
+    жанры-лидеры: их применяем вместе при выборе книг. Пустой список — жанр
+    ещё не выбран (или никто не голосовал).
+    """
     conn = _connect()
     try:
         row = conn.execute(
-            "SELECT o.genre, o.text FROM polls p "
-            "JOIN poll_options o ON o.poll_id = p.id AND o.idx = p.winner_idx "
-            "WHERE p.kind = 'genre' AND p.status = 'finished' AND p.winner_idx IS NOT NULL "
-            "ORDER BY p.finished_at DESC, p.id DESC LIMIT 1"
+            "SELECT * FROM polls WHERE kind = 'genre' AND status = 'finished' "
+            "ORDER BY finished_at DESC, id DESC LIMIT 1"
         ).fetchone()
+        if row is None:
+            return []
+        res = _result_dict(conn, row)
     finally:
         conn.close()
-    if row is None:
-        return ""
-    return row["genre"] or row["text"] or ""
+    options = res.get("options") or []
+    counts = res.get("counts") or []
+    winner = res.get("winner")
+    if winner is not None and 0 <= winner < len(options):
+        idxs = [winner]
+    else:
+        # ничья — берём всех лидеров (если голоса были)
+        idxs = res.get("leaders") or []
+    out = []
+    for i in idxs:
+        opt = options[i] if 0 <= i < len(options) else None
+        if not opt:
+            continue
+        genre = (opt.get("genre") or opt.get("text") or "").strip()
+        if genre and genre not in out:
+            out.append(genre)
+    return out
+
+
+def get_chosen_genre():
+    """Жанр — первый победитель последнего голосования по жанру (или "")."""
+    genres = get_chosen_genres()
+    return genres[0] if genres else ""
 
 
 def get_book_of_month():
