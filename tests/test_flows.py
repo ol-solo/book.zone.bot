@@ -282,7 +282,7 @@ class BotFlowTests(unittest.IsolatedAsyncioTestCase):
         kbs = [m.reply_markup for m in FakeSession.sent if type(m).__name__ == "SendMessage" and m.reply_markup]
         self.assertEqual(len(kbs), 1)
         review_buttons = [b for row in kbs[0].inline_keyboard for b in row]
-        self.assertEqual([b.callback_data for b in review_buttons], ["review_1", "review_2"])
+        self.assertEqual([b.callback_data for b in review_buttons], ["review_1", "review_2", "review_all"])
 
         with patch.object(gigachat_meta, "lookup_book", return_value=dict(self.GIGA_OK)), \
                 patch.object(book_links, "find_link", wraps=None,
@@ -387,7 +387,7 @@ class BotFlowTests(unittest.IsolatedAsyncioTestCase):
             await feed(self.bot, self.dp, message=make_message(2, "Ревью книг"))
             await feed(self.bot, self.dp, callback_query=make_callback(2, "review_1"))
             await feed(self.bot, self.dp, callback_query=make_callback(2, "country_russia"))
-            await feed(self.bot, self.dp, message=make_message(2, "Детектив"))
+            await feed(self.bot, self.dp, callback_query=make_callback(2, "genre_2"))
             await feed(self.bot, self.dp, message=make_message(2, "не число"))
             await feed(self.bot, self.dp, message=make_message(2, "320"))
             await feed(self.bot, self.dp, message=make_message(2, "Аннотация"))
@@ -407,7 +407,7 @@ class BotFlowTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(gigachat_meta, "lookup_book", side_effect=gigachat_meta.GigaChatError("offline")):
             await feed(self.bot, self.dp, callback_query=make_callback(1, "review_1"))
             await feed(self.bot, self.dp, callback_query=make_callback(1, "country_russia"))
-            await feed(self.bot, self.dp, message=make_message(1, "Жанр"))
+            await feed(self.bot, self.dp, callback_query=make_callback(1, "genre_2"))
             await feed(self.bot, self.dp, message=make_message(1, "10"))
             await feed(self.bot, self.dp, message=make_message(1, "Описание"))
         kb_msg = [m for m in FakeSession.sent if type(m).__name__ == "SendMessage" and m.reply_markup][-1]
@@ -423,9 +423,9 @@ class BotFlowTests(unittest.IsolatedAsyncioTestCase):
         texts = texts_of(FakeSession.sent)
         self.assertTrue(any("GigaChat недоступен" in t for t in texts), texts)
         self.assertTrue(any("Выберите страну вручную" in t for t in texts), texts)
-        # после выбора страны — ручной жанр
+        # после выбора страны — выбор жанра кнопками из канонического списка
         await feed(self.bot, self.dp, callback_query=make_callback(1, "country_russia"))
-        self.assertIn("🎭 Жанр:", texts_of(FakeSession.sent))
+        self.assertIn("🎭 Выберите жанр:", texts_of(FakeSession.sent))
 
     async def test_review_edit_manually_keeps_found_link(self):
         seed("Фрэнк Герберт", "Дюна")
@@ -451,7 +451,7 @@ class BotFlowTests(unittest.IsolatedAsyncioTestCase):
         await feed(self.bot, self.dp, message=make_message(1, "Ревью книг"))
         kb_msg = [m for m in FakeSession.sent if type(m).__name__ == "SendMessage" and m.reply_markup][-1]
         buttons = [b for row in kb_msg.reply_markup.inline_keyboard for b in row]
-        self.assertEqual([b.callback_data for b in buttons], ["review_2"])
+        self.assertEqual([b.callback_data for b in buttons], ["review_2", "review_all"])
         self.assertEqual(buttons[0].text, "B — Pending")
 
     async def test_non_admin_cannot_press_review_button(self):
@@ -899,7 +899,7 @@ class BotFlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("➕ добавлено: 0\n✏️ обновлено: 1",
                       texts_of(FakeSession.sent)[-1])
         row = storage.get_book(1)
-        self.assertEqual(row["genre"], "Космоопера")
+        self.assertEqual(row["genre"], "Фантастика")  # «Космоопера» → канон «Фантастика»
         self.assertTrue(row["reviewed"])
         self.assertEqual(row["pages"], 500)
 
@@ -941,3 +941,63 @@ class BotFlowTests(unittest.IsolatedAsyncioTestCase):
         await feed(self.bot, self.dp, message=make_message(3, "Голосование"))
         self.assertIn("❌ Только администраторы группы могут использовать эту команду.",
                       texts_of(FakeSession.sent))
+
+    async def test_review_all_uses_gigachat_and_marks_reviewed(self):
+        seed("Фрэнк Герберт", "Дюна")
+        seed("Неизвестный", "Неизвестная книга")
+        giga = {"found": True, "country": "зарубежная", "author_full": "Фрэнк Герберт",
+                "title_full": "Дюна", "genre": "Фантастика", "pages": 608,
+                "description": "Описание", "reason": "ok"}
+        not_found = {"found": False, "country": "", "author_full": "", "title_full": "",
+                     "genre": "", "pages": 0, "description": "", "reason": "no"}
+
+        def fake_lookup(author, title):
+            return dict(giga) if title == "Дюна" else dict(not_found)
+
+        with patch.object(gigachat_meta, "lookup_book", side_effect=fake_lookup), \
+                patch.object(book_links, "find_link", return_value=(None, None)):
+            await feed(self.bot, self.dp, callback_query=make_callback(1, "review_all"))
+
+        self.assertTrue(storage.get_book(1)["reviewed"])
+        self.assertEqual(storage.get_book(1)["genre"], "Фантастика")
+        self.assertFalse(storage.get_book(2)["reviewed"])
+        texts = texts_of(FakeSession.sent)
+        self.assertTrue(any("Массовое ревью завершено" in t for t in texts), texts)
+        self.assertTrue(any("Неизвестный — Неизвестная книга" in t for t in texts), texts)
+
+    async def test_review_all_requires_admin(self):
+        seed("A", "Book")
+        await feed(self.bot, self.dp, callback_query=make_callback(3, "review_all"))
+        answers = [m for m in FakeSession.sent if type(m).__name__ == "AnswerCallbackQuery"]
+        self.assertTrue(any(getattr(a, "show_alert", False) for a in answers))
+
+    async def test_manual_genre_rejects_unknown_and_accepts_button(self):
+        seed("A", "Manual")
+        with patch.object(gigachat_meta, "lookup_book", side_effect=gigachat_meta.GigaChatError("offline")):
+            await feed(self.bot, self.dp, callback_query=make_callback(1, "review_1"))
+        await feed(self.bot, self.dp, callback_query=make_callback(1, "country_russia"))
+        await feed(self.bot, self.dp, message=make_message(1, "Абракадабра"))
+        self.assertTrue(any("Выберите жанр из списка" in t for t in texts_of(FakeSession.sent)))
+        await feed(self.bot, self.dp, callback_query=make_callback(1, "genre_2"))
+        await feed(self.bot, self.dp, message=make_message(1, "100"))
+        await feed(self.bot, self.dp, message=make_message(1, "Описание"))
+        await feed(self.bot, self.dp, callback_query=make_callback(1, "link_none"))
+        await feed(self.bot, self.dp, callback_query=make_callback(1, "save_book"))
+        self.assertEqual(storage.get_book(1)["genre"], "Детектив")
+
+
+class GenreNormalizationTests(unittest.TestCase):
+    def test_canonical_and_normalize(self):
+        import genres
+        self.assertEqual(genres.canonical("фантастика"), "Фантастика")
+        self.assertEqual(genres.canonical("Научная фантастика"), "Фантастика")
+        self.assertEqual(genres.canonical("Космоопера"), "Фантастика")
+        self.assertEqual(genres.canonical("фентези"), "Фэнтези")
+        self.assertEqual(genres.canonical("Классика"), "Классическая проза")
+        self.assertIsNone(genres.canonical("Абракадабра"))
+        self.assertIsNone(genres.canonical(""))
+        self.assertEqual(genres.normalize("космоопера"), "Фантастика")
+        self.assertEqual(genres.normalize("Абракадабра"), "Абракадабра")
+        self.assertEqual(genres.normalize(""), "")
+        for g in genres.GENRES:
+            self.assertEqual(genres.canonical(g), g)

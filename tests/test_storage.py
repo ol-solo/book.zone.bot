@@ -62,14 +62,22 @@ class StorageTests(unittest.TestCase):
 
         # меняем жанр у «Дюны» и добавляем новую книгу
         data2 = self._xlsx_bytes([
-            ["Герберт", "Дюна", "зарубежная", "Космоопера", 500, True, True,
+            ["Герберт", "Дюна", "зарубежная", "Детектив", 500, True, True,
              "Описание", "https://example.com/duna", "Аня"],
             ["Стругацкие", "Понедельник начинается в субботу", "отечественная", "Фантастика",
              300, "", "", "", "", ""],
         ])
         stats = storage.import_books_bytes(data2, "books.xlsx")
         self.assertEqual(stats, {"added": 1, "updated": 1, "skipped": 0, "errors": 0})
-        self.assertEqual(storage.get_book(1)["genre"], "Космоопера")
+        self.assertEqual(storage.get_book(1)["genre"], "Детектив")
+
+        # синоним при импорте приводится к канону
+        data3 = self._xlsx_bytes([
+            ["Герберт", "Дюна", "зарубежная", "Космоопера", 500, True, True,
+             "Описание", "https://example.com/duna", "Аня"],
+        ])
+        stats = storage.import_books_bytes(data3, "books.xlsx")
+        self.assertEqual(storage.get_book(1)["genre"], "Фантастика")  # «Космоопера» → канон
         self.assertEqual(len(storage.list_books()), 3)
 
     def test_ids_are_stable_after_changes(self):

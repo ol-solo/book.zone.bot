@@ -8,6 +8,7 @@ from aiogram.types import CallbackQuery, Message
 
 import book_links
 import formatters
+import genres
 import gigachat_meta
 import keyboards
 import runtime
@@ -56,7 +57,7 @@ async def review_page(callback: CallbackQuery):
     await callback.message.edit_text(text, reply_markup=kb)
 
 
-@private_router.callback_query(F.data.startswith("review_"))
+@private_router.callback_query(F.data.regexp(r"^review_\d+$"))
 async def start_book_review(callback: CallbackQuery, state: FSMContext):
     """Админ выбрал книгу — сразу спрашиваем GigaChat (страна, жанр, страницы,
     описание) и ищем ссылку на Яндекс Книгах / Флибусте."""
@@ -152,7 +153,7 @@ async def _ask_country_manually(message: Message, state: FSMContext, reason: str
 async def process_country(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
     await state.update_data(country="отечественная" if "russia" in callback.data else "зарубежная")
-    await callback.message.answer("🎭 Жанр:")
+    await callback.message.answer("🎭 Выберите жанр:", reply_markup=keyboards.genre_kb())
     await state.set_state(ReviewBook.waiting_genre)
 
 
@@ -173,14 +174,38 @@ async def use_giga_data(callback: CallbackQuery, state: FSMContext):
 @private_router.callback_query(F.data == "edit_manually")
 async def edit_manually(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
-    await callback.message.answer("✏️ Редактирование.\n🎭 Жанр:")
+    await callback.message.answer("✏️ Редактирование.\n🎭 Выберите жанр:",
+                                  reply_markup=keyboards.genre_kb())
     await state.set_state(ReviewBook.waiting_genre)
 
 
 # --- FSM: ручной ввод ---
+@private_router.callback_query(ReviewBook.waiting_genre, F.data.startswith("genre_"))
+async def process_genre_choice(callback: CallbackQuery, state: FSMContext):
+    await callback.answer()
+    try:
+        index = int(callback.data.split("_", 1)[1])
+    except (IndexError, ValueError):
+        return
+    if not 0 <= index < len(genres.GENRES):
+        return
+    genre = genres.GENRES[index]
+    await state.update_data(genre=genre)
+    await callback.message.answer(f"🎭 Жанр: {genre}\n🔢 Страницы:")
+    await state.set_state(ReviewBook.waiting_pages)
+
+
 @private_router.message(ReviewBook.waiting_genre, ~F.text.startswith("/"))
 async def process_genre(message: Message, state: FSMContext):
-    await state.update_data(genre=message.text)
+    canonical = genres.canonical(message.text)
+    if canonical is None:
+        await message.answer(
+            "🎭 Выберите жанр из списка кнопками (или введите один из канонических: "
+            + ", ".join(genres.GENRES) + ").",
+            reply_markup=keyboards.genre_kb(),
+        )
+        return
+    await state.update_data(genre=canonical)
     await message.answer("🔢 Страницы:")
     await state.set_state(ReviewBook.waiting_pages)
 
@@ -299,3 +324,84 @@ async def cancel_book(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
     await callback.message.answer("❌ Отменено.")
     await state.clear()
+
+
+# --- Массовое ревью (кнопка «Ревью всех») ---
+async def _review_one(book):
+    """Пытается провести ревью одной книги через GigaChat.
+
+    Возвращает обновлённые поля (dict) или None, если книгу не удалось
+    распознать (тогда она остаётся в списке на ручное ревью).
+    """
+    author, title = book.get("author", ""), book.get("title", "")
+    try:
+        result = await asyncio.to_thread(gigachat_meta.lookup_book, author, title)
+    except Exception:
+        return None
+    if not (result.get("found") and (result.get("genre") or result.get("description"))):
+        return None
+    canon_author = result.get("author_full") or author
+    canon_title = result.get("title_full") or title
+    try:
+        link, _source = await asyncio.to_thread(book_links.find_link, canon_author, canon_title)
+    except Exception:
+        link = None
+    return {
+        "author": canon_author,
+        "title": canon_title,
+        "country": result.get("country") or "",
+        "genre": result.get("genre", ""),
+        "pages": result.get("pages", 0),
+        "description": result.get("description", ""),
+        "link": link or book.get("link", ""),
+        "reviewed": True,
+    }
+
+
+@private_router.callback_query(F.data == "review_all")
+async def review_all(callback: CallbackQuery):
+    """Массовое ревью всех unreviewed-книг. Идёт конкурентно, по одной строке
+    прогресса; книги, которые GigaChat не узнал, остаются на ручное ревью."""
+    if not runtime.is_bot_admin(callback.from_user.id):
+        await callback.answer(texts.ADMIN_ONLY_REVIEW, show_alert=True)
+        return
+    if not claim_callback(callback):
+        await callback.answer()
+        return
+    await callback.answer()
+    chat_id = callback.message.chat.id if callback.message else callback.from_user.id
+    pending = storage.list_books(reviewed=False)
+    if not pending:
+        await callback.message.answer("📭 Нет книг для ревью.")
+        return
+    total = len(pending)
+    await callback.message.answer(
+        f"🚀 Ревью всех: {total} книг. Это может занять несколько минут..."
+    )
+    done = 0
+    updated = 0
+    failed = 0
+    failed_titles = []
+    for book in pending:
+        fields = await _review_one(book)
+        if fields is None:
+            failed += 1
+            failed_titles.append(f"{book.get('author', '')} — {book.get('title', '')}".strip(" —"))
+        elif storage.update_book(book["id"], **fields):
+            updated += 1
+        else:
+            failed += 1
+        done += 1
+        if done % 10 == 0 or done == total:
+            try:
+                await runtime.bot.send_message(
+                    chat_id, f"🚀 Ревью всех: {done}/{total} (обновлено {updated}, не распознано {failed})"
+                )
+            except Exception:
+                pass
+    text = f"✅ Массовое ревью завершено: обновлено {updated}, не распознано {failed}."
+    if failed_titles:
+        text += "\n\nОстались на ручное ревью:\n" + "\n".join(f"• {t}" for t in failed_titles[:20])
+        if len(failed_titles) > 20:
+            text += f"\n… и ещё {len(failed_titles) - 20}"
+    await runtime.bot.send_message(chat_id, text)

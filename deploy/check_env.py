@@ -104,7 +104,7 @@ def check_imports():
 def check_files():
     required = [
         "bot2.py", "config.py", "runtime.py", "texts.py", "formatters.py", "keyboards.py", "utils.py",
-        "storage.py", "voting.py", "settings.py", "gigachat_meta.py", "book_links.py",
+        "storage.py", "voting.py", "settings.py", "gigachat_meta.py", "book_links.py", "genres.py",
         "bot_handlers/common.py", "bot_handlers/user.py", "bot_handlers/admin_review.py",
         "bot_handlers/voting.py", "bot_handlers/topics.py",
         "certs/russian_trusted_root_ca_pem.crt",

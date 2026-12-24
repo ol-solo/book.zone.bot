@@ -28,6 +28,8 @@ from datetime import datetime, timedelta, timezone
 
 from openpyxl import Workbook, load_workbook
 
+import genres
+
 # Папка для данных (bookzone.db, books.xlsx). По умолчанию — текущая папка;
 # в Docker задаётся DATA_DIR=/data (см. docker-compose.yml в корне проекта).
 DATA_DIR = os.getenv("DATA_DIR", "").strip()
@@ -178,7 +180,12 @@ def _clean_fields(fields):
         elif key == "pages":
             out[key] = _to_pages(value)
         elif key in _STRING_FIELDS:
-            out[key] = str(value if value is not None else "")
+            text = str(value if value is not None else "").strip() if key == "genre" \
+                else str(value if value is not None else "")
+            if key == "genre" and text:
+                # Жанр приводим к каноническому списку; нераспознанное оставляем как есть.
+                text = genres.normalize(text)
+            out[key] = text
     return out
 
 
@@ -335,6 +342,23 @@ def _init(path=None):
             conn.execute(
                 "INSERT OR REPLACE INTO meta (key, value) VALUES ('xlsx_migrated', ?)",
                 (_now() if migrated else "",),
+            )
+            conn.commit()
+        # Однократная нормализация жанров к каноническому списку (см. genres.py).
+        row = conn.execute("SELECT value FROM meta WHERE key = 'genres_normalized'").fetchone()
+        if row is None:
+            now = _now()
+            changed = 0
+            for r in conn.execute("SELECT id, genre FROM books").fetchall():
+                old = str(r["genre"] or "").strip()
+                new = genres.normalize(old)
+                if new != old:
+                    conn.execute("UPDATE books SET genre = ?, updated_at = ? WHERE id = ?",
+                                 (new, now, r["id"]))
+                    changed += 1
+            conn.execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES ('genres_normalized', ?)",
+                (_now() if changed else "",),
             )
             conn.commit()
     finally:

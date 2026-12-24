@@ -18,7 +18,7 @@ RUN pip install -r requirements.txt
 
 # Код бота и сертификат GigaChat
 COPY bot2.py config.py runtime.py texts.py formatters.py keyboards.py utils.py \
-     storage.py voting.py settings.py gigachat_meta.py book_links.py ./
+     storage.py voting.py settings.py gigachat_meta.py book_links.py genres.py ./
 COPY bot_handlers ./bot_handlers
 COPY certs ./certs
 COPY deploy/check_env.py deploy/check_env.py

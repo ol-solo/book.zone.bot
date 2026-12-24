@@ -8,6 +8,7 @@ from aiogram.types import (
 )
 
 from formatters import book_button_text
+import genres
 
 USER_BUTTONS = [
     "Библиотека",
@@ -92,6 +93,9 @@ def review_list_kb(pending, page: int = 0, pages: int = 1) -> InlineKeyboardMark
         )]
         for row in pending
     ]
+    if pending:
+        rows.append([InlineKeyboardButton(text="🚀 Ревью всех (GigaChat)",
+                                          callback_data="review_all")])
     nav = []
     if page > 0:
         nav.append(InlineKeyboardButton(text="← Назад", callback_data=f"review_page_{page - 1}"))
@@ -99,6 +103,15 @@ def review_list_kb(pending, page: int = 0, pages: int = 1) -> InlineKeyboardMark
         nav.append(InlineKeyboardButton(text="Вперёд →", callback_data=f"review_page_{page + 1}"))
     if nav:
         rows.append(nav)
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def genre_kb() -> InlineKeyboardMarkup:
+    """Выбор канонического жанра (inline). callback_data: genre_<index>."""
+    rows = [
+        [InlineKeyboardButton(text=g, callback_data=f"genre_{i}")]
+        for i, g in enumerate(genres.GENRES)
+    ]
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
