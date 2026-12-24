@@ -42,9 +42,15 @@ def _poll_dict(conn, row):
     options = _option_dicts(conn, poll_db_id, row["kind"])
     votes = {}
     for v in conn.execute(
-        "SELECT user_id, option_idx, user_name FROM poll_votes WHERE poll_id = ?", (poll_db_id,)
+        "SELECT user_id, option_idx, user_name FROM poll_votes WHERE poll_id = ? "
+        "ORDER BY user_id, option_idx", (poll_db_id,)
     ).fetchall():
-        votes[str(v["user_id"])] = {"option_id": int(v["option_idx"]), "name": v["user_name"] or ""}
+        entry = votes.setdefault(str(v["user_id"]),
+                                 {"option_id": None, "option_ids": [], "name": v["user_name"] or ""})
+        idx = int(v["option_idx"])
+        entry["option_ids"].append(idx)
+        if entry["option_id"] is None:
+            entry["option_id"] = idx
     return {
         "id": poll_db_id,
         "type": row["kind"],
@@ -154,29 +160,45 @@ def start_poll(kind, chat_id, message_id, poll_id, question, options, thread_id=
 
 
 def record_vote(poll_id, user_id, option_ids, name=""):
-    """Запоминает голос (или его отзыв, если option_ids пустой)."""
+    """Запоминает голос (один или несколько вариантов) или отзыв, если пусто.
+
+    option_ids — список индексов вариантов (Telegram присылает его в PollAnswer;
+    при мультивыборе там несколько индексов). Прошлый голос пользователя
+    заменяется целиком.
+    """
     conn = _connect()
     try:
         row = _active_row(conn)
         if row is None or str(row["poll_id"]) != str(poll_id):
             return False
         poll_db_id = row["id"]
+        uidx = int(user_id)
         if option_ids:
-            idx = int(option_ids[0])
             n = conn.execute(
                 "SELECT COUNT(*) AS n FROM poll_options WHERE poll_id = ?", (poll_db_id,)
             ).fetchone()["n"]
-            if not (0 <= idx < n):
-                return False
+            idxs = []
+            for raw in option_ids:
+                try:
+                    idx = int(raw)
+                except (TypeError, ValueError):
+                    return False
+                if not (0 <= idx < n):
+                    return False
+                if idx not in idxs:
+                    idxs.append(idx)
             conn.execute(
-                "INSERT OR REPLACE INTO poll_votes (poll_id, user_id, option_idx, user_name) "
-                "VALUES (?, ?, ?, ?)",
-                (poll_db_id, int(user_id), idx, name or ""),
+                "DELETE FROM poll_votes WHERE poll_id = ? AND user_id = ?", (poll_db_id, uidx)
             )
+            for idx in idxs:
+                conn.execute(
+                    "INSERT OR REPLACE INTO poll_votes (poll_id, user_id, option_idx, user_name) "
+                    "VALUES (?, ?, ?, ?)",
+                    (poll_db_id, uidx, idx, name or ""),
+                )
         else:
             conn.execute(
-                "DELETE FROM poll_votes WHERE poll_id = ? AND user_id = ?",
-                (poll_db_id, int(user_id)),
+                "DELETE FROM poll_votes WHERE poll_id = ? AND user_id = ?", (poll_db_id, uidx)
             )
         conn.commit()
         return True

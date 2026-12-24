@@ -88,6 +88,7 @@ async def _start_poll(reply, kind: str, question: str, options: list, scope: str
             question=question,
             options=[o["text"] for o in options],
             is_anonymous=False,
+            allows_multiple_answers=True,
             **thread_kwargs(thread_id),
         )
     except TelegramBadRequest as e:
@@ -115,6 +116,7 @@ async def _start_poll(reply, kind: str, question: str, options: list, scope: str
     await say(
         f"🗳 Голосование отправлено {where}: {question}\n"
         f"Вариантов: {len(options)}.{scope_line}\n"
+        f"Можно выбрать несколько вариантов.\n"
         f"Итоги — кнопкой «⏹ Завершить голосование»."
     )
 

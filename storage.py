@@ -107,7 +107,7 @@ CREATE TABLE IF NOT EXISTS poll_votes (
     user_id INTEGER NOT NULL,
     option_idx INTEGER NOT NULL,
     user_name TEXT NOT NULL DEFAULT '',
-    PRIMARY KEY (poll_id, user_id)
+    PRIMARY KEY (poll_id, user_id, option_idx)
 );
 CREATE INDEX IF NOT EXISTS idx_polls_status ON polls(status);
 """
@@ -359,6 +359,25 @@ def _init(path=None):
             conn.execute(
                 "INSERT OR REPLACE INTO meta (key, value) VALUES ('genres_normalized', ?)",
                 (_now() if changed else "",),
+            )
+            conn.commit()
+        # poll_votes: старый PK (poll_id, user_id) не допускал мультивыбор.
+        # Пересоздаём таблицу с PK (poll_id, user_id, option_idx), сохраняя голоса.
+        pk_cols = [r[1] for r in conn.execute("PRAGMA table_info(poll_votes)").fetchall()
+                   if r[5] > 0]
+        if "option_idx" not in pk_cols:
+            conn.executescript(
+                "ALTER TABLE poll_votes RENAME TO poll_votes_old;\n"
+                "CREATE TABLE poll_votes (\n"
+                "    poll_id INTEGER NOT NULL REFERENCES polls(id) ON DELETE CASCADE,\n"
+                "    user_id INTEGER NOT NULL,\n"
+                "    option_idx INTEGER NOT NULL,\n"
+                "    user_name TEXT NOT NULL DEFAULT '',\n"
+                "    PRIMARY KEY (poll_id, user_id, option_idx)\n"
+                ");\n"
+                "INSERT INTO poll_votes (poll_id, user_id, option_idx, user_name)\n"
+                "    SELECT poll_id, user_id, option_idx, user_name FROM poll_votes_old;\n"
+                "DROP TABLE poll_votes_old;\n"
             )
             conn.commit()
     finally:

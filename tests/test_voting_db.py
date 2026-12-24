@@ -93,3 +93,26 @@ class VotingDbTests(unittest.TestCase):
         finally:
             conn.close()
         self.assertEqual(voting.get_book_of_month(), {"author": "A", "title": "Книга", "book_id": None})
+
+    def test_multiple_votes_per_user(self):
+        """Мультивыбор: один участник может выбрать несколько вариантов."""
+        voting.start_poll("genre", -100, 20, "pm", "Жанр?",
+                          [{"text": "Детектив", "genre": "Детектив"},
+                           {"text": "Фантастика", "genre": "Фантастика"},
+                           {"text": "Ужасы", "genre": "Ужасы"}])
+        self.assertTrue(voting.record_vote("pm", 5, [0, 2], "Аня"))
+        counts, voters = voting.count_votes(voting.get_active())
+        self.assertEqual(counts, [1, 0, 1])
+        self.assertEqual(voters, [["Аня"], [], ["Аня"]])
+        # замена голоса целиком: остаётся только вариант 1
+        self.assertTrue(voting.record_vote("pm", 5, [1], "Аня"))
+        counts, _ = voting.count_votes(voting.get_active())
+        self.assertEqual(counts, [0, 1, 0])
+        # дубли в option_ids не задваивают голос
+        self.assertTrue(voting.record_vote("pm", 6, [0, 0], "Боря"))
+        counts, _ = voting.count_votes(voting.get_active())
+        self.assertEqual(counts, [1, 1, 0])
+        # невалидный индекс отклоняет весь голос
+        self.assertFalse(voting.record_vote("pm", 7, [0, 99], "Вася"))
+        counts, _ = voting.count_votes(voting.get_active())
+        self.assertEqual(counts, [1, 1, 0])
