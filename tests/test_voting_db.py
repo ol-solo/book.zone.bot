@@ -106,6 +106,94 @@ class VotingDbTests(unittest.TestCase):
         self.assertIsNone(storage.get_book(b))
         self.assertEqual(voting.get_book_of_month()["book_id"], None)
 
+    def test_export_and_import_votes_roundtrip(self):
+        """Снимок голосов активного опроса и перенос в новый опрос."""
+        b1 = storage.add_suggestion("A", "Первая")
+        b2 = storage.add_suggestion("B", "Вторая")
+        b3 = storage.add_suggestion("C", "Третья")
+        voting.start_poll("book", -100, 30, "p1", "Книга?", [
+            {"text": "A — Первая", "book_id": b1, "author": "A", "title": "Первая"},
+            {"text": "B — Вторая", "book_id": b2, "author": "B", "title": "Вторая"},
+            {"text": "C — Третья", "book_id": b3, "author": "C", "title": "Третья"},
+        ])
+        voting.record_vote("p1", 5, [0, 2], "Аня")
+        voting.record_vote("p1", 6, [1], "Боря")
+        snap = voting.export_votes()
+        self.assertEqual(snap["kind"], "book")
+        self.assertEqual(snap["question"], "Книга?")
+        self.assertEqual(len(snap["options"]), 3)
+        self.assertEqual(snap["options"][0]["book_id"], b1)
+        self.assertEqual(snap["votes"], [
+            {"user_id": 5, "user_name": "Аня", "option_ids": [0, 2]},
+            {"user_id": 6, "user_name": "Боря", "option_ids": [1]},
+        ])
+        # перенос: новый опрос, старые индексы 0,1,2 -> новые 2,0,1
+        voting.finish_poll([1, 1, 1])
+        voting.start_poll("book", -100, 31, "p2", "Книга?", [
+            {"text": "B — Вторая", "book_id": b2, "author": "B", "title": "Вторая"},
+            {"text": "C — Третья", "book_id": b3, "author": "C", "title": "Третья"},
+            {"text": "A — Первая", "book_id": b1, "author": "A", "title": "Первая"},
+        ])
+        mapped = voting.remap_votes(snap, {0: 2, 1: 0, 2: 1})
+        self.assertEqual(mapped, [
+            {"user_id": 5, "user_name": "Аня", "option_ids": [2, 1]},
+            {"user_id": 6, "user_name": "Боря", "option_ids": [0]},
+        ])
+        self.assertEqual(voting.import_votes(mapped), (3, 2))
+        counts, voters = voting.count_votes(voting.get_active())
+        self.assertEqual(counts, [1, 1, 1])
+        self.assertEqual(voters, [["Боря"], ["Аня"], ["Аня"]])
+        # голос за вариант, которого нет в новом опросе, отбрасывается
+        self.assertEqual(voting.remap_votes(snap, {0: None, 1: 0}), [
+            {"user_id": 6, "user_name": "Боря", "option_ids": [0]},
+        ])
+        # невалидные индексы при импорте игнорируются
+        self.assertEqual(voting.import_votes([{"user_id": 7, "option_ids": [0, 99]}]), (1, 1))
+        counts, _ = voting.count_votes(voting.get_active())
+        self.assertEqual(counts, [1, 0, 0])
+
+    def test_export_last_finished_uses_counters_when_votes_dropped(self):
+        """Если при завершении имена не сошлись со счётчиками — переносим обезличенные."""
+        voting.start_poll("genre", -100, 40, "pg", "Жанр?", [
+            {"text": "Фантастика", "genre": "Фантастика"},
+            {"text": "Детектив", "genre": "Детектив"},
+        ])
+        voting.record_vote("pg", 5, [0], "Аня")
+        # счётчики из StopPoll не сходятся — имена удаляются
+        voting.finish_poll([2, 1])
+        snap = voting.export_last_finished("genre")
+        self.assertEqual(snap["kind"], "genre")
+        self.assertEqual(snap["votes"], [
+            {"user_id": -1, "user_name": "", "option_ids": [0]},
+            {"user_id": -2, "user_name": "", "option_ids": [0]},
+            {"user_id": -1001, "user_name": "", "option_ids": [1]},
+        ])
+        self.assertEqual(snap["options"][0]["genre"], "Фантастика")
+        # если голоса сохранились — берём их как есть
+        voting.start_poll("genre", -100, 41, "pg2", "Жанр?", [
+            {"text": "Фантастика", "genre": "Фантастика"},
+            {"text": "Детектив", "genre": "Детектив"},
+        ])
+        voting.record_vote("pg2", 5, [1], "Аня")
+        voting.finish_poll([0, 1])
+        snap2 = voting.export_last_finished()
+        self.assertEqual(snap2["votes"], [
+            {"user_id": 5, "user_name": "Аня", "option_ids": [1]},
+        ])
+        self.assertIsNone(voting.export_votes())  # активного опроса нет
+        self.assertIsNone(voting.import_votes([{"user_id": 5, "option_ids": [0]}]))
+
+    def test_poll_snapshot_storage(self):
+        self.assertIsNone(storage.load_poll_snapshot())
+        snap = {"kind": "book", "question": "Q", "options": [{"text": "X"}],
+                "votes": [{"user_id": 5, "user_name": "Аня", "option_ids": [0]}]}
+        storage.save_poll_snapshot(1, snap)
+        saved = storage.load_poll_snapshot()
+        self.assertEqual(saved["owner_id"], 1)
+        self.assertEqual(saved["snapshot"], snap)
+        storage.clear_poll_snapshot()
+        self.assertIsNone(storage.load_poll_snapshot())
+
     def test_multiple_votes_per_user(self):
         """Мультивыбор: один участник может выбрать несколько вариантов."""
         voting.start_poll("genre", -100, 20, "pm", "Жанр?",
