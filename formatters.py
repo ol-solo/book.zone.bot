@@ -93,27 +93,44 @@ def page_slice(items, page: int, page_size: int = PAGE_SIZE):
     return items[start:start + page_size], page, total
 
 
-def format_results(result) -> str:
+def _winner_votes(result):
+    """Голоса победителя (или максимум при ничье) — для кратких итогов."""
+    counts = result.get("counts") or []
+    winner = result.get("winner")
+    if winner is not None and 0 <= winner < len(counts):
+        return counts[winner]
+    return max(counts) if counts else 0
+
+
+def format_results(result, details: bool = False) -> str:
+    """Краткие итоги голосования: только победитель и число его голосов.
+
+    details=True — полная раскладка по вариантам с именами проголосовавших
+    (для «Просмотра результатов» в личке админа).
+    """
     kind = result.get("type")
     title = "Голосование по жанру" if kind == "genre" else "Голосование по книге месяца"
-    lines = [f"📊 {title} — итоги:"]
     options = result.get("options") or []
     counts = result.get("counts") or []
     voters = result.get("voters") or []
-    for i, opt in enumerate(options):
-        c = counts[i] if i < len(counts) else 0
-        names = voters[i] if i < len(voters) else []
-        line = f"• {opt.get('text', '')} — {c} {plural_votes(c)}"
-        if names:
-            line += f" ({', '.join(names)})"
-        lines.append(line)
+    lines = [f"📊 {title} — итоги:"]
+    if details:
+        for i, opt in enumerate(options):
+            c = counts[i] if i < len(counts) else 0
+            names = voters[i] if i < len(voters) else []
+            line = f"• {opt.get('text', '')} — {c} {plural_votes(c)}"
+            if names:
+                line += f" ({', '.join(names)})"
+            lines.append(line)
     winner = result.get("winner")
     if winner is not None and winner < len(options):
         opt = options[winner]
+        votes = _winner_votes(result)
+        votes_text = f" — {votes} {plural_votes(votes)}" if not details else ""
         if kind == "genre":
-            lines.append(f"🏆 Победил жанр: {opt.get('genre') or opt.get('text', '')}")
+            lines.append(f"🏆 Победил жанр: {opt.get('genre') or opt.get('text', '')}{votes_text}")
         else:
-            lines.append(f"🏆 Книга месяца: {opt.get('author', '')} — {opt.get('title', '')}")
+            lines.append(f"🏆 Книга месяца: {opt.get('author', '')} — {opt.get('title', '')}{votes_text}")
     elif any(counts):
         top = max(counts)
         leaders = [options[i].get("text", "") for i, c in enumerate(counts) if c == top and top > 0]

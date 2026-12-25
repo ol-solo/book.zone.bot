@@ -329,7 +329,7 @@ async def _view_results(reply: Message):
         res = voting.get_result(kind)
         if res:
             parts.append("")
-            parts.append(_format_results(res))
+            parts.append(_format_results(res, details=True))
     chosen_genres = voting.get_chosen_genres()
     if chosen_genres:
         parts.append(f"\n🎭 Выбранный жанр: {', '.join(chosen_genres)}")

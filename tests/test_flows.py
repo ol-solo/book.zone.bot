@@ -562,8 +562,10 @@ class BotFlowTests(unittest.IsolatedAsyncioTestCase):
         group_msgs = [m for m in FakeSession.sent
                       if type(m).__name__ == "SendMessage" and m.chat_id == -100999]
         self.assertEqual(len(group_msgs), 1)
-        self.assertIn("Победил жанр: Фантастика", group_msgs[0].text)
-        self.assertIn("Фантастика — 2 голоса (Аня, Оля)", group_msgs[0].text)
+        self.assertIn("Победил жанр: Фантастика — 2 голоса", group_msgs[0].text)
+        # краткие итоги — без раскладки и имён
+        self.assertNotIn("Детектив", group_msgs[0].text)
+        self.assertNotIn("Аня", group_msgs[0].text)
         self.assertIsNone(voting.get_active())
         self.assertEqual(voting.get_chosen_genre(), "Фантастика")
         self.assertEqual(voting.get_result("genre")["counts"], [2, 0])

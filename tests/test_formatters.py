@@ -53,8 +53,23 @@ class FormattersTests(unittest.TestCase):
             "options": [{"text": "А", "genre": "А"}, {"text": "Б", "genre": "Б"}],
             "counts": [2, 1], "voters": [["Иван"], []], "winner": 0,
         }
+        # краткие итоги — только победитель и число голосов (без имён и раскладки)
         text = formatters.format_results(result)
-        self.assertIn("Победил жанр: А", text)
-        self.assertIn("Иван", text)
+        self.assertIn("Победил жанр: А — 2 голоса", text)
+        self.assertNotIn("Иван", text)
+        self.assertNotIn("Б — 1", text)
+        # подробный вид (Просмотр результатов) — с раскладкой и именами
+        details = formatters.format_results(result, details=True)
+        self.assertIn("Победил жанр: А", details)
+        self.assertIn("Иван", details)
+        self.assertIn("Б — 1 голос", details)
         tie = dict(result, counts=[1, 1], winner=None)
         self.assertIn("Ничья", formatters.format_results(tie))
+        book = {
+            "type": "book", "question": "Q",
+            "options": [{"text": "A — Книга", "author": "A", "title": "Книга"},
+                        {"text": "B — Другая", "author": "B", "title": "Другая"}],
+            "counts": [1, 3], "voters": [[], []], "winner": 1,
+        }
+        self.assertIn("🏆 Книга месяца: B — Другая — 3 голоса",
+                      formatters.format_results(book))
