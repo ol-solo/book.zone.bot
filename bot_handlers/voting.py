@@ -1,10 +1,10 @@
 # -*- coding: utf-8 -*-
 """Голосования: нативные опросы в группе, итоги, объявление книги месяца."""
 import logging
+import random
 
 from aiogram import F
 from aiogram.exceptions import TelegramBadRequest
-from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message, PollAnswer
 
 import config
@@ -67,13 +67,10 @@ def _book_candidates(books, genre=""):
     return [book for book in books if _norm_genre(book["genre"]) in keys]
 
 
-async def _start_poll(reply, kind: str, question: str, options: list, scope: str = "",
-                      snapshot=None, option_map=None):
+async def _start_poll(reply, kind: str, question: str, options: list, scope: str = ""):
     """reply — Message из чата (команда или callback), куда ответить об ошибке/успехе.
 
     scope — пояснение к вариантам (например, «без жанра» или «в жанре «Фантастика»»).
-    snapshot + option_map — перенести голоса сохранённого снимка в новый опрос
-    (option_map: старый индекс варианта -> новый индекс).
     """
     async def say(text):
         await reply.answer(text)
@@ -118,29 +115,14 @@ async def _start_poll(reply, kind: str, question: str, options: list, scope: str
         return
     voting.start_poll(kind, config.GROUP_CHAT_ID, poll_msg.message_id, poll_msg.poll.id, question,
                       options, thread_id=thread_id)
-    imported_line = ""
-    if snapshot is not None and option_map is not None:
-        mapped = voting.remap_votes(snapshot, option_map)
-        result = voting.import_votes(mapped)
-        if result:
-            saved, users = result
-            imported_line = f"\n🔁 Перенесено голосов: {saved} от {users} участник(ов)."
-        storage.clear_poll_snapshot()
     scope_line = f"\n📏 Книги: {scope}." if scope else ""
     where = f"в топик {thread_id}" if thread_id else "в группу"
     await say(
         f"🗳 Голосование отправлено {where}: {question}\n"
         f"Вариантов: {len(options)}.{scope_line}\n"
-        f"Можно выбрать несколько вариантов.{imported_line}\n"
+        f"Можно выбрать несколько вариантов.\n"
         f"Итоги — кнопкой «⏹ Завершить голосование»."
     )
-
-
-def _menu_kb(admin_id):
-    """Меню голосования для админа: учитывает активный опрос и сохранённые голоса."""
-    saved = storage.load_poll_snapshot()
-    has_snapshot = bool(saved and saved.get("owner_id") == admin_id)
-    return keyboards.voting_menu_kb(bool(voting.get_active()), has_snapshot=has_snapshot)
 
 
 @private_router.message(F.text == "Голосование")
@@ -148,7 +130,7 @@ async def voting_menu(message: Message):
     if not runtime.is_bot_admin(message.from_user.id):
         await message.answer(texts.ADMIN_ONLY_COMMAND)
         return
-    await message.answer(texts.VOTING_MENU_TEXT, reply_markup=_menu_kb(message.from_user.id))
+    await message.answer(texts.VOTING_MENU_TEXT, reply_markup=keyboards.voting_menu_kb())
 
 
 @private_router.callback_query(F.data == "vote_menu")
@@ -157,15 +139,11 @@ async def voting_menu_back(callback: CallbackQuery):
         await callback.answer(texts.ADMIN_ONLY_ACTION, show_alert=True)
         return
     await callback.answer()
-    await edit_or_answer(callback.message, texts.VOTING_MENU_TEXT,
-                         _menu_kb(callback.from_user.id))
+    await edit_or_answer(callback.message, texts.VOTING_MENU_TEXT, keyboards.voting_menu_kb())
 
 
-async def _vote_genre(reply: Message, snapshot=None):
+async def _vote_genre(reply: Message):
     options = _genre_options(storage.list_books(read=False, reviewed=True))
-    option_map = None
-    if snapshot is not None:
-        options, option_map = _merge_snapshot_options(options, snapshot, "genre")
     if len(options) < 2:
         await reply.answer(
             "❌ Недостаточно жанров для голосования: нужно минимум 2 жанра "
@@ -173,44 +151,14 @@ async def _vote_genre(reply: Message, snapshot=None):
         )
         return
     question = f"Какой жанр читаем в {_next_month_name()}?"
-    await _start_poll(reply, "genre", question, options,
-                      snapshot=snapshot, option_map=option_map)
+    await _start_poll(reply, "genre", question, options)
 
 
-@private_router.callback_query(F.data == "vote_import_votes")
-async def vote_import_votes(callback: CallbackQuery, state: FSMContext):
-    """Новый опрос с перенесёнными голосами: выбираем тип (жанр или книга месяца)."""
-    if not runtime.is_bot_admin(callback.from_user.id):
-        await callback.answer(texts.ADMIN_ONLY_ACTION, show_alert=True)
-        return
-    if not claim_callback(callback):
-        await callback.answer()
-        return
-    await callback.answer()
-    saved = storage.load_poll_snapshot()
-    if not saved or saved.get("owner_id") != callback.from_user.id:
-        await callback.message.answer("❌ Сохранённых голосов нет (или их сохранил другой админ).")
-        return
-    snapshot = saved.get("snapshot") or {}
-    kind = snapshot.get("kind")
-    # Тип опроса подсказываем сразу: если снимок от книги — спрашиваем охват книг,
-    # если от жанров — сразу запускаем опрос по жанрам.
-    if kind == "genre":
-        await state.update_data(vote_snapshot=None)
-        await _vote_genre(callback.message, snapshot=snapshot)
-        return
-    await _vote_book(callback.message, snapshot=snapshot, state=state)
-
-
-async def _vote_book(reply: Message, snapshot=None, state: FSMContext = None):
+async def _vote_book(reply: Message):
     """Книга месяца: если жанр уже выбран — спрашиваем, голосовать по жанру или без.
 
     Если голосования по жанру ещё не было — предупреждаем и просим подтвердить.
-    snapshot — перенести сохранённые голоса в новый опрос (выбор охвата остаётся):
-    запоминаем его в FSM, чтобы кнопки «по жанру»/«без жанра» применили снимок.
     """
-    if state is not None:
-        await state.update_data(vote_snapshot=snapshot)
     chosen = voting.get_chosen_genres()
     if chosen:
         label = ", ".join(f"«{g}»" for g in chosen)
@@ -264,8 +212,28 @@ def _dedupe_candidates(books):
     return out
 
 
-def _book_options(candidates):
-    """Собирает варианты опроса по книге (с уникальными текстами для Telegram)."""
+async def _start_book_poll(reply: Message, genre):
+    candidates = _dedupe_candidates(
+        _book_candidates(storage.list_books(read=False, reviewed=True), genre)
+    )
+    has_genre = bool(genre)
+    label = _genre_label(genre)
+    if not candidates:
+        if has_genre:
+            await reply.answer(f"❌ В жанре {label} нет книг, прошедших ревью и ещё не прочитанных.")
+        else:
+            await reply.answer("❌ Нет книг, прошедших ревью и ещё не прочитанных.")
+        return
+    if len(candidates) < 2:
+        if has_genre:
+            await reply.answer(
+                f"❌ В жанре {label} только одна подходящая книга — нужно минимум 2 для голосования."
+            )
+        else:
+            await reply.answer("❌ Подходящая книга только одна — нужно минимум 2 для голосования.")
+        return
+    if len(candidates) > 10:
+        candidates = sorted(random.sample(candidates, 10), key=lambda b: b["id"])
     options = []
     used_texts = set()
     for book in candidates:
@@ -282,143 +250,9 @@ def _book_options(candidates):
             "author": str(book["author"]),
             "title": str(book["title"]),
         })
-    return options
-
-
-async def _start_book_poll(reply: Message, genre, snapshot=None):
-    """Запускает опрос по книге месяца; при передаче snapshot переносит голоса.
-
-    snapshot — снимок voting.export_votes() от старого опроса: голоса мапятся
-    на сматченные варианты нового опроса (по book_id/нормализованному
-    автору+названию для книг, по жанру — для жанров), а несматченные варианты
-    из снимка добавляются в опрос, чтобы голоса не потерялись.
-    """
-    candidates = _dedupe_candidates(
-        _book_candidates(storage.list_books(read=False, reviewed=True), genre)
-    )
-    has_genre = bool(genre)
-    label = _genre_label(genre)
-    if snapshot:
-        options, option_map = _merge_snapshot_options(candidates, snapshot, "book")
-    else:
-        options, option_map = _book_options(candidates), None
-    if not options:
-        if has_genre:
-            await reply.answer(f"❌ В жанре {label} нет книг, прошедших ревью и ещё не прочитанных.")
-        else:
-            await reply.answer("❌ Нет книг, прошедших ревью и ещё не прочитанных.")
-        return
-    if len(options) < 2:
-        if has_genre:
-            await reply.answer(
-                f"❌ В жанре {label} только одна подходящая книга — нужно минимум 2 для голосования."
-            )
-        else:
-            await reply.answer("❌ Подходящая книга только одна — нужно минимум 2 для голосования.")
-        return
     question = f"Какую книгу читаем в {_next_month_name()}?"
     scope = f"в жанре {label}" if has_genre else "без жанра (все непрочитанные книги)"
-    await _start_poll(reply, "book", question, options, scope=scope,
-                      snapshot=snapshot, option_map=option_map)
-
-
-def _book_key(opt):
-    """Ключ книги для сопоставления вариантов старого и нового опроса."""
-    if opt.get("book_id") is not None:
-        return ("book", opt["book_id"])
-    if opt.get("author") or opt.get("title"):
-        return ("text", _norm_genre(opt.get("author", "")), _norm_genre(opt.get("title", "")))
-    return None
-
-
-def _same_option(old_opt, new_opt):
-    """Совпадает ли старый вариант со новым (по жанру или книге)."""
-    if (old_opt.get("book_id") is not None or new_opt.get("book_id") is not None
-            or old_opt.get("author") or new_opt.get("author")
-            or old_opt.get("title") or new_opt.get("title")):
-        # книги: сначала по id, потом по нормализованному автору+названию
-        if old_opt.get("book_id") is not None and old_opt.get("book_id") == new_opt.get("book_id"):
-            return True
-        return (_book_key(old_opt) == _book_key(new_opt)
-                and _book_key(old_opt) is not None)
-    old_genre = str(old_opt.get("genre") or "").strip()
-    new_genre = str(new_opt.get("genre") or "").strip()
-    if old_genre or new_genre:
-        if old_genre and new_genre:
-            return _norm_genre(old_genre) == _norm_genre(new_genre)
-        # у одного вариант-жанр, у другого без genre — сравним текст
-    return _norm_genre(old_opt.get("text", "")) == _norm_genre(new_opt.get("text", ""))
-
-
-def _merge_snapshot_options(candidates, snapshot, kind):
-    """Варианты нового опроса с переносом старых вариантов из снимка.
-
-    Возвращает (options, option_map). Сматченные по ключу книги/жанра старого
-    опроса голоса идут в новые варианты; старые варианты, которым нет пары,
-    добавляются в конец опроса, чтобы голоса за них не потерялись.
-    """
-    if kind == "book":
-        fresh = _book_options(candidates)
-    else:
-        fresh = list(candidates)
-    old_options = snapshot.get("options") or []
-    option_map = {}
-    matched_new = set()
-    # сначала точное сопоставление по id книги / нормализованному автор+названию
-    for old_idx, old_opt in enumerate(old_options):
-        for new_idx, new_opt in enumerate(fresh):
-            if new_idx in matched_new:
-                continue
-            if _same_option(old_opt, new_opt):
-                option_map[old_idx] = new_idx
-                matched_new.add(new_idx)
-                break
-    # Затем для книг без id (или со старым удалённым id): по тексту варианта
-    if kind == "book":
-        for old_idx, old_opt in enumerate(old_options):
-            if old_idx in option_map:
-                continue
-            for new_idx, new_opt in enumerate(fresh):
-                if new_idx in matched_new:
-                    continue
-                if _norm_genre(old_opt.get("text", "")) == _norm_genre(new_opt.get("text", "")):
-                    option_map[old_idx] = new_idx
-                    matched_new.add(new_idx)
-                    break
-    # Старые варианты без пары в новом наборе: добавляем, если голоса за них есть
-    have_votes = set()
-    for vote in snapshot.get("votes") or []:
-        for oi in vote.get("option_ids") or []:
-            have_votes.add(int(oi))
-    used_texts = {str(o.get("text", "")) for o in fresh}
-    for old_idx, old_opt in enumerate(old_options):
-        if old_idx in option_map or old_idx not in have_votes:
-            continue
-        text = str(old_opt.get("text") or "").strip()
-        if not text:
-            continue
-        base, n = text, 2
-        while text in used_texts:
-            suffix = f" ({n})"
-            text = base[:100 - len(suffix)].rstrip() + suffix
-            n += 1
-        used_texts.add(text)
-        option_map[old_idx] = len(fresh)
-        fresh.append({
-            "text": text,
-            "book_id": old_opt.get("book_id"),
-            "author": old_opt.get("author", ""),
-            "title": old_opt.get("title", ""),
-            "genre": old_opt.get("genre", ""),
-        })
-    # Если вариант добавлен сверх лимита 10 — оставляем его только если он в option_map
-    limit = 10
-    while len(fresh) > limit:
-        last = len(fresh) - 1
-        if last in option_map.values():
-            break
-        fresh.pop()
-    return fresh, option_map
+    await _start_poll(reply, "book", question, options, scope=scope)
 
 
 @group_router.poll_answer()
@@ -478,12 +312,6 @@ async def _finish_vote(reply: Message):
             "🤝 Ничья! Можно переголосовать только между лидерами:",
             reply_markup=keyboards.tie_rerun_kb(),
         )
-    # Голоса теперь в завершённом опросе: админ может сохранить их для нового
-    await reply.answer(
-        "Нужно перезапустить опрос с теми же голосами? Сохраните голоса — "
-        "и запустите новый опрос с перенесёнными голосами.",
-        reply_markup=keyboards.vote_snapshot_after_finish_kb(),
-    )
 
 
 @private_router.callback_query(F.data == "rerun_book_tie")
@@ -625,31 +453,12 @@ async def voting_action(callback: CallbackQuery):
     await _VOTING_ACTIONS[callback.data](callback.message)
 
 
-@private_router.callback_query(F.data == "vote_snapshot_save")
-async def vote_snapshot_save(callback: CallbackQuery):
-    """Админ сохраняет голоса активного опроса для переноса в новый опрос."""
-    if not runtime.is_bot_admin(callback.from_user.id):
-        await callback.answer(texts.ADMIN_ONLY_ACTION, show_alert=True)
-        return
-    if not claim_callback(callback):
-        await callback.answer()
-        return
-    await callback.answer()
-    await _save_vote_snapshot(callback.message, callback.from_user.id)
-
-
 @private_router.callback_query(F.data.in_(["votebook_genre", "votebook_any", "votebook_cancel"]))
-async def voting_book_choice(callback: CallbackQuery, state: FSMContext):
+async def voting_book_choice(callback: CallbackQuery):
     if not runtime.is_bot_admin(callback.from_user.id):
         await callback.answer(texts.ADMIN_ONLY_ACTION, show_alert=True)
         return
-    if not claim_callback(callback):
-        await callback.answer()
-        return
     await callback.answer()
-    data = await state.get_data()
-    snapshot = data.get("vote_snapshot")
-    await state.update_data(vote_snapshot=None)
     if callback.data == "votebook_cancel":
         try:
             await callback.message.edit_text("❌ Голосование отменено.")
@@ -659,34 +468,4 @@ async def voting_book_choice(callback: CallbackQuery, state: FSMContext):
     genre = []
     if callback.data == "votebook_genre":
         genre = voting.get_chosen_genres()
-    await _start_book_poll(callback.message, genre, snapshot=snapshot)
-
-
-async def _save_vote_snapshot(reply: Message, admin_id: int, requested_kind=None):
-    """Сохраняет голоса для переноса в новый опрос.
-
-    Берём активный опрос, если он есть; иначе — последний завершённый
-    нужного типа (requested_kind) или любой завершённый (кнопка после
-    «⏹ Завершить голосование»).
-    """
-    snapshot = voting.export_votes()
-    if snapshot is None:
-        snapshot = voting.export_last_finished(requested_kind)
-    if snapshot is None:
-        await reply.answer("ℹ️ Нет голосов для сохранения — сначала проведите опрос.")
-        return
-    storage.save_poll_snapshot(admin_id, snapshot)
-    votes = snapshot.get("votes") or []
-    total_marks = sum(len(v.get("option_ids") or []) for v in votes)
-    kind = snapshot.get("kind")
-    kind_name = "по жанру" if kind == "genre" else "по книге месяца" if kind == "book" else "голосования"
-    if voting.get_active():
-        hint = ("Голоса можно перенести в новый опрос после завершения текущего: "
-                "кнопка «🔁 Новый опрос с перенесёнными голосами» в меню «Голосование».")
-    else:
-        hint = (f"Запустите новый опрос ({kind_name}) — в меню появится кнопка "
-                f"«🔁 Новый опрос с перенесёнными голосами»: она создаст опрос и "
-                f"сразу внесёт в него эти голоса.")
-    await reply.answer(
-        f"💾 Голоса сохранены: {total_marks} отметок от {len(votes)} участник(ов).\n{hint}"
-    )
+    await _start_book_poll(callback.message, genre)

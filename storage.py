@@ -139,9 +139,6 @@ def _to_pages(v):
 
 from utils import norm as _norm
 
-# Хранилище перенесённых голосов (снимок активного опроса) в таблице settings.
-_SNAPSHOT_KEY = "poll_vote_snapshot"
-
 
 def _db_path(path=None):
     return path or DB_FILE
@@ -588,56 +585,6 @@ def find_duplicates(path=None):
             continue
         groups.setdefault(key, []).append(_row_to_book(r))
     return [g for g in groups.values() if len(g) > 1]
-
-
-def save_poll_snapshot(owner_id, snapshot, path=None):
-    """Сохраняет снимок голосов для переноса в новый опрос (в таблице settings).
-
-    owner_id — id админа, который сохранил снимок: переносить его может только он.
-    snapshot — словарь из voting.export_votes(); хранится как JSON.
-    """
-    import json
-    conn = _connect(path)
-    try:
-        conn.execute(
-            "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
-            (_SNAPSHOT_KEY, json.dumps({"owner_id": owner_id, "snapshot": snapshot},
-                                       ensure_ascii=False)),
-        )
-        conn.commit()
-    finally:
-        conn.close()
-
-
-def load_poll_snapshot(path=None):
-    """Последний сохранённый снимок голосов: {"owner_id": int, "snapshot": {...}} или None."""
-    import json
-    conn = _connect(path)
-    try:
-        row = conn.execute(
-            "SELECT value FROM settings WHERE key = ?", (_SNAPSHOT_KEY,)
-        ).fetchone()
-    finally:
-        conn.close()
-    if row is None or not row["value"]:
-        return None
-    try:
-        data = json.loads(row["value"])
-    except (TypeError, ValueError):
-        return None
-    if not isinstance(data, dict) or not isinstance(data.get("snapshot"), dict):
-        return None
-    return data
-
-
-def clear_poll_snapshot(path=None):
-    """Забывает сохранённый снимок голосов."""
-    conn = _connect(path)
-    try:
-        conn.execute("DELETE FROM settings WHERE key = ?", (_SNAPSHOT_KEY,))
-        conn.commit()
-    finally:
-        conn.close()
 
 
 def update_book(book_id, path=None, **fields):
