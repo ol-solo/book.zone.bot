@@ -292,6 +292,166 @@ def finish_poll(counts):
         conn.close()
 
 
+def _replace_votes(conn, poll_db_id, votes):
+    """Заменяет голоса опроса набором [(user_id, user_name, [option_idx, ...])]."""
+    conn.execute("DELETE FROM poll_votes WHERE poll_id = ?", (poll_db_id,))
+    saved = 0
+    for user_id, user_name, option_ids in votes:
+        uid = int(user_id)
+        idxs = []
+        for raw in option_ids:
+            idx = int(raw)
+            if idx not in idxs:
+                idxs.append(idx)
+        for idx in idxs:
+            conn.execute(
+                "INSERT OR REPLACE INTO poll_votes (poll_id, user_id, option_idx, user_name) "
+                "VALUES (?, ?, ?, ?)",
+                (poll_db_id, uid, idx, str(user_name or "")),
+            )
+            saved += 1
+    return saved
+
+
+def _snapshot_from_poll(poll):
+    votes = []
+    for uid, entry in (poll.get("votes") or {}).items():
+        idxs = sorted(set(entry.get("option_ids") or []))
+        if idxs:
+            votes.append({
+                "user_id": int(uid),
+                "user_name": entry.get("name") or "",
+                "option_ids": idxs,
+            })
+    return {
+        "kind": poll.get("type", ""),
+        "question": poll.get("question", ""),
+        "options": poll.get("options") or [],
+        "votes": votes,
+    }
+
+
+def export_votes():
+    """Снимок голосов активного опроса для переноса в новый опрос.
+
+    Возвращает None, если активного опроса нет, иначе словарь:
+    {kind, question, options: [{text, book_id, author, title, ...}],
+     votes: [{user_id, user_name, option_ids: [idx, ...]}]}.
+    option_ids — индексы вариантов старого опроса как есть.
+    """
+    conn = _connect()
+    try:
+        row = _active_row(conn)
+        if row is None:
+            return None
+        poll = _poll_dict(conn, row)
+    finally:
+        conn.close()
+    return _snapshot_from_poll(poll)
+
+
+def export_last_finished(kind=None):
+    """Снимок голосов последнего завершённого опроса (kind — 'genre'/'book' или None).
+
+    Нужен, чтобы сохранить голоса, когда опрос уже завершён (кнопка «Завершить»).
+    Если имена не сохранились (счётчики из StopPoll разошлись), остаются только
+    счётчики — тогда переносятся обезличенные голоса участников-заглушек.
+    """
+    conn = _connect()
+    try:
+        if kind:
+            row = conn.execute(
+                "SELECT * FROM polls WHERE kind = ? AND status = 'finished' "
+                "ORDER BY finished_at DESC, id DESC LIMIT 1", (kind,),
+            ).fetchone()
+        else:
+            row = conn.execute(
+                "SELECT * FROM polls WHERE status = 'finished' "
+                "ORDER BY finished_at DESC, id DESC LIMIT 1"
+            ).fetchone()
+        if row is None:
+            return None
+        poll = _poll_dict(conn, row)
+        snapshot = _snapshot_from_poll(poll)
+        if not snapshot["votes"]:
+            # голоса удалены при завершении (счётчики не сошлись) — берём счётчики
+            counts = [
+                int(r["votes"]) for r in conn.execute(
+                    "SELECT votes FROM poll_options WHERE poll_id = ? ORDER BY idx", (row["id"],)
+                ).fetchall()
+            ]
+            votes = []
+            for idx, c in enumerate(counts):
+                for n in range(c):
+                    votes.append({
+                        "user_id": -(idx * 1000 + n + 1),  # уникальный обезличенный id
+                        "user_name": "",
+                        "option_ids": [idx],
+                    })
+            snapshot["votes"] = votes
+    finally:
+        conn.close()
+    return snapshot
+
+
+
+def remap_votes(snapshot, option_map):
+    """Переносит голоса снимка на варианты нового опроса.
+
+    option_map — {старый_idx: новый_idx или None}; голоса за вариант,
+    которого нет в новом опросе (None), отбрасываются. Возвращает
+    [{user_id, user_name, option_ids: [новый_idx, ...]}].
+    """
+    out = []
+    for vote in (snapshot or {}).get("votes") or []:
+        mapped = []
+        for old_idx in vote.get("option_ids") or []:
+            new_idx = option_map.get(int(old_idx))
+            if new_idx is not None and new_idx not in mapped:
+                mapped.append(new_idx)
+        if mapped:
+            out.append({
+                "user_id": vote.get("user_id"),
+                "user_name": vote.get("user_name") or "",
+                "option_ids": mapped,
+            })
+    return out
+
+
+def import_votes(votes):
+    """Записывает голоса в активный опрос. votes — [{user_id, user_name, option_ids}].
+
+    Возвращает (saved, users) — сколько отметок и уникальных участников
+    записано; None, если активного опроса нет.
+    """
+    conn = _connect()
+    try:
+        row = _active_row(conn)
+        if row is None:
+            return None
+        poll_db_id = row["id"]
+        n = conn.execute(
+            "SELECT COUNT(*) AS n FROM poll_options WHERE poll_id = ?", (poll_db_id,)
+        ).fetchone()["n"]
+        clean = []
+        for vote in votes or []:
+            idxs = []
+            for raw in vote.get("option_ids") or []:
+                try:
+                    idx = int(raw)
+                except (TypeError, ValueError):
+                    continue
+                if 0 <= idx < n and idx not in idxs:
+                    idxs.append(idx)
+            if idxs:
+                clean.append((int(vote["user_id"]), vote.get("user_name") or "", idxs))
+        saved = _replace_votes(conn, poll_db_id, clean)
+        conn.commit()
+        return saved, len(clean)
+    finally:
+        conn.close()
+
+
 def get_result(kind):
     """Итоги последнего завершённого голосования по типу (genre/book) или None."""
     conn = _connect()

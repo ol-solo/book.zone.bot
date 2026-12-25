@@ -499,6 +499,7 @@ class BotFlowTests(unittest.IsolatedAsyncioTestCase):
     async def test_voting_callbacks_require_admin(self):
         data_list = ("vote_genre", "vote_book", "vote_finish", "vote_results", "vote_announce",
                      "votebook_any", "votebook_cancel", "votebook_genre",
+                     "vote_snapshot_save", "vote_import_votes",
                      "topics_menu", "topics_kind_voting", "topics_kind_announce",
                      "topics_test_voting", "topics_test_announce", "topics_pick_voting_42",
                      "topics_pick_announce_0", "topics_manual_voting", "topics_manual_announce",
@@ -1127,11 +1128,16 @@ class VoteTieTieTests(unittest.IsolatedAsyncioTestCase):
         FakeSession.poll_counts = [1, 1, 0]
         await feed(self.bot, self.dp, callback_query=make_callback(1, "vote_finish"))
         self.assertIsNone(voting.get_result("book")["winner"])
-        # кнопка переголосования — в личке админа
+        # кнопка переголосования — в личке админа (плюс отдельное сообщение
+        # с сохранением голосов для нового опроса)
         kb_msgs = [m for m in FakeSession.sent if type(m).__name__ == "SendMessage"
                    and m.reply_markup]
+        all_btns = [b.callback_data for m in kb_msgs
+                    for row in m.reply_markup.inline_keyboard for b in row]
+        self.assertIn("rerun_book_tie", all_btns)
+        self.assertIn("vote_snapshot_save", all_btns)
         btns = [b for row in kb_msgs[-1].reply_markup.inline_keyboard for b in row]
-        self.assertEqual([b.callback_data for b in btns], ["rerun_book_tie"])
+        self.assertEqual([b.callback_data for b in btns], ["vote_snapshot_save"])
         # жмём — голосуем только между лидерами (Книга 1 и Книга 2)
         await feed(self.bot, self.dp, callback_query=make_callback(1, "rerun_book_tie"))
         polls = [m for m in FakeSession.sent if type(m).__name__ == "SendPoll"]
@@ -1168,3 +1174,127 @@ class VoteTieTieTests(unittest.IsolatedAsyncioTestCase):
         kb_msg = [m for m in FakeSession.sent if type(m).__name__ == "SendMessage"
                   and m.reply_markup][-1]
         return [b for row in kb_msg.reply_markup.inline_keyboard for b in row]
+
+
+class VoteSnapshotFlowTests(unittest.IsolatedAsyncioTestCase):
+    """Сохранить голоса опроса и перенести их в новый опрос (кнопки админа)."""
+
+    async def asyncSetUp(self):
+        storage.clear_all()
+        runtime.bot_admins = {1, 2}
+        runtime._member_cache.clear()
+        FakeSession.sent = []
+        FakeSession.poll_counts = None
+        FakeSession.last_poll_options = None
+        FakeSession.failed = []
+        self.bot = Bot(token=TOKEN, session=FakeSession())
+        runtime.bot = self.bot
+        self.dp = bot2.dp
+        bot2.dp.fsm.storage.storage.clear()
+
+    def _seed_books(self):
+        return [
+            seed("A", "Фантаст 1", reviewed=True, genre="Фантастика"),
+            seed("B", "Фантаст 2", reviewed=True, genre="Фантастика"),
+            seed("C", "Детектив 1", reviewed=True, genre="Детектив"),
+        ]
+
+    async def _answer(self, poll_id, option_ids, uid, name):
+        await feed(self.bot, self.dp, poll_answer={
+            "poll_id": poll_id, "option_ids": option_ids,
+            "user": {"id": uid, "is_bot": False, "first_name": name},
+        })
+
+    def _menu_buttons(self):
+        msg = [m for m in FakeSession.sent if type(m).__name__ == "SendMessage"
+               and m.reply_markup][-1]
+        return [b.callback_data for row in msg.reply_markup.inline_keyboard for b in row]
+
+    async def test_save_after_finish_and_import_into_new_genre_poll(self):
+        self._seed_books()
+        await feed(self.bot, self.dp, callback_query=make_callback(1, "vote_genre"))
+        active = voting.get_active()
+        await self._answer(active["poll_id"], [0], 3, "Аня")
+        await self._answer(active["poll_id"], [1], 2, "Миша")
+        FakeSession.poll_counts = [1, 1]
+        await feed(self.bot, self.dp, callback_query=make_callback(1, "vote_finish"))
+        # после завершения — кнопка сохранения голосов
+        kb_btns = [b.callback_data for m in FakeSession.sent
+                   if type(m).__name__ == "SendMessage" and m.reply_markup
+                   for row in m.reply_markup.inline_keyboard for b in row]
+        self.assertIn("vote_snapshot_save", kb_btns)
+        FakeSession.sent = []
+        await feed(self.bot, self.dp, callback_query=make_callback(1, "vote_snapshot_save"))
+        self.assertTrue(any("Голоса сохранены: 2 отметок от 2" in t
+                            for t in texts_of(FakeSession.sent)), texts_of(FakeSession.sent))
+        saved = storage.load_poll_snapshot()
+        self.assertEqual(saved["owner_id"], 1)
+        self.assertEqual(saved["snapshot"]["kind"], "genre")
+        # в меню появилась кнопка переноса; у другого админа — нет
+        FakeSession.sent = []
+        await feed(self.bot, self.dp, message=make_message(1, "Голосование"))
+        self.assertIn("vote_import_votes", self._menu_buttons())
+        FakeSession.sent = []
+        await feed(self.bot, self.dp, message=make_message(2, "Голосование"))
+        self.assertNotIn("vote_import_votes", self._menu_buttons())
+        # другой админ не может воспользоваться чужим снимком
+        FakeSession.sent = []
+        await feed(self.bot, self.dp, callback_query=make_callback(2, "vote_import_votes"))
+        self.assertTrue(any("Сохранённых голосов нет" in t for t in texts_of(FakeSession.sent)))
+        # админ запускает новый опрос с перенесёнными голосами
+        FakeSession.sent = []
+        await feed(self.bot, self.dp, callback_query=make_callback(1, "vote_import_votes"))
+        polls = [m for m in FakeSession.sent if type(m).__name__ == "SendPoll"]
+        self.assertEqual(len(polls), 1)
+        active = voting.get_active()
+        self.assertEqual(active["type"], "genre")
+        counts, voters = voting.count_votes(active)
+        self.assertEqual(counts, [1, 1])
+        self.assertEqual(voters, [["Аня"], ["Миша"]])
+        self.assertTrue(any("Перенесено голосов: 2 от 2" in t
+                            for t in texts_of(FakeSession.sent)), texts_of(FakeSession.sent))
+
+    async def test_import_book_poll_remaps_and_keeps_unmatched_option(self):
+        books = self._seed_books()
+        voting.start_poll("genre", -100999, 1, "tg", "Жанр?",
+                          [{"text": "Фантастика", "genre": "Фантастика"},
+                           {"text": "Детектив", "genre": "Детектив"}])
+        voting.finish_poll([1, 0])  # выбран жанр «Фантастика»
+        # старый опрос по книге: варианты в другом порядке + вариант, которого
+        # больше нет в списке (книга прочитана), но за него голосовали
+        removed = seed("D", "Прочитанная", reviewed=True, genre="Фантастика")
+        voting.start_poll("book", -100999, 2, "old", "Какую книгу?", [
+            {"text": "D — Прочитанная", "book_id": removed, "author": "D", "title": "Прочитанная"},
+            {"text": "B — Фантаст 2", "book_id": books[1], "author": "B", "title": "Фантаст 2"},
+            {"text": "A — Фантаст 1", "book_id": books[0], "author": "A", "title": "Фантаст 1"},
+        ])
+        await self._answer("old", [0, 1], 3, "Аня")
+        await self._answer("old", [2], 2, "Миша")
+        storage.update_book(removed, read=True)
+        # сохраняем голоса активного опроса через меню (кнопка есть, пока он идёт)
+        await feed(self.bot, self.dp, message=make_message(1, "Голосование"))
+        self.assertIn("vote_snapshot_save", self._menu_buttons())
+        await feed(self.bot, self.dp, callback_query=make_callback(1, "vote_snapshot_save"))
+        saved = storage.load_poll_snapshot()
+        self.assertEqual(saved["snapshot"]["kind"], "book")
+        self.assertTrue(any("Голоса сохранены" in t for t in texts_of(FakeSession.sent)))
+        FakeSession.poll_counts = [1, 1, 1]
+        await feed(self.bot, self.dp, callback_query=make_callback(1, "vote_finish"))
+        # новый опрос с перенесёнными голосами: спрашивает охват, как обычно
+        FakeSession.sent = []
+        await feed(self.bot, self.dp, callback_query=make_callback(1, "vote_import_votes"))
+        self.assertEqual([m for m in FakeSession.sent if type(m).__name__ == "SendPoll"], [])
+        btns = [b.callback_data for m in FakeSession.sent
+                if type(m).__name__ == "SendMessage" and m.reply_markup
+                for row in m.reply_markup.inline_keyboard for b in row]
+        self.assertEqual(btns, ["votebook_genre", "votebook_any"])
+        FakeSession.sent = []
+        await feed(self.bot, self.dp, callback_query=make_callback(1, "votebook_genre"))
+        polls = [m for m in FakeSession.sent if type(m).__name__ == "SendPoll"]
+        self.assertEqual(len(polls), 1)
+        active = voting.get_active()
+        # A и B из жанра + несматченный D (за него был голос) в конце
+        self.assertEqual(polls[0].options, ["A — Фантаст 1", "B — Фантаст 2", "D — Прочитанная"])
+        counts, voters = voting.count_votes(active)
+        self.assertEqual(counts, [1, 1, 1])
+        self.assertEqual(voters, [["Миша"], ["Аня"], ["Аня"]])
