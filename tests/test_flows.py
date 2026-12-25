@@ -1253,6 +1253,8 @@ class VoteSnapshotFlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(voters, [["Аня"], ["Миша"]])
         self.assertTrue(any("Перенесено голосов: 2 от 2" in t
                             for t in texts_of(FakeSession.sent)), texts_of(FakeSession.sent))
+        # после переноса снимок больше не нужен
+        self.assertIsNone(storage.load_poll_snapshot())
 
     async def test_import_book_poll_remaps_and_keeps_unmatched_option(self):
         books = self._seed_books()
