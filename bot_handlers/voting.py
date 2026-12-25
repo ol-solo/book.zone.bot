@@ -81,8 +81,8 @@ async def _start_poll(reply, kind: str, question: str, options: list, scope: str
     active = voting.get_active()
     if active:
         await say(
-            "⚠️ Уже идёт голосование: «%s».\nСначала завершите его кнопкой «⏹ Завершить голосование»."
-            % active.get("question", "")
+            "⚠️ Уже идёт голосование: «%s».\nСначала завершите его кнопкой «⏹ Завершить голосование» "
+            "или удалите/перезапустите." % active.get("question", "")
         )
         return
     thread_id = target_thread_id("voting")
@@ -430,13 +430,119 @@ async def _announce_book(reply: Message):
     await reply.answer(f"📣 Объявление отправлено {where}:\n{text}")
 
 
+async def _delete_group_poll(active: dict):
+    """Удаляет активный опрос из группы.
+
+    Останавливаем опрос, чтобы голоса перестали приниматься, а затем удаляем
+    сообщение. Возвращает None при успехе или текст ошибки для админа.
+    """
+    try:
+        await runtime.bot.stop_poll(chat_id=active["chat_id"], message_id=active["message_id"])
+    except Exception as e:
+        logging.warning("stop_poll при удалении опроса не удался: %s", e)
+    try:
+        await runtime.bot.delete_message(chat_id=active["chat_id"], message_id=active["message_id"])
+    except Exception as e:
+        logging.warning("Не удалось удалить сообщение с опросом: %s", e)
+        return str(e)
+    return None
+
+
+async def _cancel_active_poll(active: dict):
+    """Отменяет активный опрос в базе и убирает его из группы. Возвращает ошибку или None."""
+    poll = voting.cancel_active()
+    if poll is None:
+        return None
+    return await _delete_group_poll(poll)
+
+
+async def _ask_poll_action(reply: Message, action: str):
+    active = voting.get_active()
+    if not active:
+        await reply.answer("ℹ️ Нет активного голосования.")
+        return
+    question = active.get("question", "")
+    if action == "restart":
+        text = (
+            f"🔁 Перезапустить голосование?\n\n"
+            f"Будет создан новый опрос с тем же вопросом и вариантами: «{question}».\n"
+            f"Текущий опрос будет удалён из группы, все голоса обнулятся."
+        )
+    else:
+        text = (
+            f"🗑 Удалить голосование?\n\n"
+            f"Опрос «{question}» будет удалён из группы, результат не сохранится "
+            f"(жанр и книга месяца не изменятся)."
+        )
+    await reply.answer(text, reply_markup=keyboards.confirm_poll_action_kb(action))
+
+
+async def _restart_active_poll(reply: Message):
+    """Отменяет текущий активный опрос и шлёт новый с теми же вопросом и вариантами."""
+    active = voting.get_active()
+    if not active:
+        await reply.answer("ℹ️ Нет активного голосования.")
+        return
+    err = await _cancel_active_poll(active)
+    if err:
+        await reply.answer(
+            "⚠️ Не удалось удалить старый опрос из группы (возможно, он уже удалён): "
+            f"{err}"
+        )
+    # Варианты берём из сохранённого опроса: тот же набор книг / жанров.
+    options = []
+    for opt in active.get("options") or []:
+        if active.get("type") == "book":
+            options.append({
+                "text": str(opt.get("text") or _book_option_text(
+                    str(opt.get("author", "")), str(opt.get("title", "")))),
+                "book_id": opt.get("book_id"),
+                "author": opt.get("author", ""),
+                "title": opt.get("title", ""),
+            })
+        else:
+            options.append({"text": opt.get("text", ""), "genre": opt.get("genre") or opt.get("text", "")})
+    await _start_poll(reply, active["type"], active.get("question", ""), options)
+
+
 _VOTING_ACTIONS = {
     "vote_genre": _vote_genre,
     "vote_book": _vote_book,
     "vote_finish": _finish_vote,
     "vote_results": _view_results,
     "vote_announce": _announce_book,
+    "vote_delete": lambda reply: _ask_poll_action(reply, "delete"),
+    "vote_restart": lambda reply: _ask_poll_action(reply, "restart"),
 }
+
+
+@private_router.callback_query(F.data.in_(["vote_delete_yes", "vote_restart_yes"]))
+async def voting_poll_confirm(callback: CallbackQuery):
+    if not runtime.is_bot_admin(callback.from_user.id):
+        await callback.answer(texts.ADMIN_ONLY_ACTION, show_alert=True)
+        return
+    if not claim_callback(callback):
+        await callback.answer()
+        return
+    if callback.data == "vote_delete_yes":
+        await callback.answer()
+        active = voting.get_active()
+        if not active:
+            await edit_or_answer(callback.message, "ℹ️ Нет активного голосования.")
+            return
+        err = await _cancel_active_poll(active)
+        if err:
+            await edit_or_answer(
+                callback.message,
+                f"⚠️ Голосование отменено, но удалить опрос из группы не удалось: {err}\n"
+                f"Удалите сообщение вручную.",
+            )
+            return
+        await edit_or_answer(callback.message, "🗑 Голосование удалено. Результат не сохранён.")
+        return
+    await callback.answer()
+    await edit_or_answer(callback.message, "🔁 Перезапускаю голосование…")
+    await _restart_active_poll(callback.message)
 
 
 @private_router.callback_query(F.data.in_(list(_VOTING_ACTIONS)))

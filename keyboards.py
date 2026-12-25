@@ -169,6 +169,8 @@ def voting_menu_kb() -> InlineKeyboardMarkup:
         [InlineKeyboardButton(text="🗳 Голосование по жанру", callback_data="vote_genre")],
         [InlineKeyboardButton(text="📚 Голосование по книге месяца", callback_data="vote_book")],
         [InlineKeyboardButton(text="⏹ Завершить голосование", callback_data="vote_finish")],
+        [InlineKeyboardButton(text="🔁 Перезапустить голосование", callback_data="vote_restart")],
+        [InlineKeyboardButton(text="🗑 Удалить голосование", callback_data="vote_delete")],
         [InlineKeyboardButton(text="📊 Просмотр результатов", callback_data="vote_results")],
         [InlineKeyboardButton(text="📣 Объявление книги месяца", callback_data="vote_announce")],
         [InlineKeyboardButton(text="⚙️ Топики", callback_data="topics_menu")],
@@ -193,6 +195,18 @@ def choose_book_scope_kb(chosen_genre) -> InlineKeyboardMarkup:
             [InlineKeyboardButton(text="❌ Отмена", callback_data="votebook_cancel")],
         ]
     return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def confirm_poll_action_kb(action: str) -> InlineKeyboardMarkup:
+    """Подтверждение удаления (action='delete') или перезапуска ('restart') опроса."""
+    if action == "restart":
+        yes_text, yes_data = "🔁 Да, перезапустить", "vote_restart_yes"
+    else:
+        yes_text, yes_data = "🗑 Да, удалить", "vote_delete_yes"
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=yes_text, callback_data=yes_data)],
+        [InlineKeyboardButton(text="← Отмена", callback_data="vote_menu")],
+    ])
 
 
 def tie_rerun_kb() -> InlineKeyboardMarkup:

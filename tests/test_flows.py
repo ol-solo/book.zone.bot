@@ -489,15 +489,19 @@ class BotFlowTests(unittest.IsolatedAsyncioTestCase):
             "🗳 Голосование по жанру",
             "📚 Голосование по книге месяца",
             "⏹ Завершить голосование",
+            "🔁 Перезапустить голосование",
+            "🗑 Удалить голосование",
             "📊 Просмотр результатов",
             "📣 Объявление книги месяца",
             "⚙️ Топики",
         ])
         self.assertEqual([b.callback_data for b in buttons], [
-            "vote_genre", "vote_book", "vote_finish", "vote_results", "vote_announce", "topics_menu"])
+            "vote_genre", "vote_book", "vote_finish", "vote_restart", "vote_delete",
+            "vote_results", "vote_announce", "topics_menu"])
 
     async def test_voting_callbacks_require_admin(self):
         data_list = ("vote_genre", "vote_book", "vote_finish", "vote_results", "vote_announce",
+                     "vote_delete", "vote_restart", "vote_delete_yes", "vote_restart_yes",
                      "votebook_any", "votebook_cancel", "votebook_genre",
                      "topics_menu", "topics_kind_voting", "topics_kind_announce",
                      "topics_test_voting", "topics_test_announce", "topics_pick_voting_42",
@@ -588,6 +592,95 @@ class BotFlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any("Голосование завершено" in t for t in texts), texts)
         self.assertTrue(any("могут быть неполными" in t for t in texts), texts)
         self.assertEqual(voting.get_result("genre")["counts"], [1, 0])
+
+    async def test_delete_active_poll_cancels_and_removes_message(self):
+        self._seed_vote_books()
+        set_chosen_genre("Детектив")
+        await feed(self.bot, self.dp, callback_query=make_callback(1, "vote_genre"))
+        active = voting.get_active()
+        self.assertIsNotNone(active)
+        # голос до удаления
+        await feed(self.bot, self.dp, poll_answer={
+            "poll_id": active["poll_id"], "option_ids": [0],
+            "user": {"id": 3, "is_bot": False, "first_name": "Аня"},
+        })
+        FakeSession.sent = []
+        await feed(self.bot, self.dp, callback_query=make_callback(1, "vote_delete"))
+        self.assertIn("Удалить голосование?", texts_of(FakeSession.sent)[-1])
+        self.assertIsNotNone(voting.get_active())  # до подтверждения опрос не тронут
+        buttons = self._last_kb()
+        self.assertEqual([b.callback_data for b in buttons], ["vote_delete_yes", "vote_menu"])
+
+        await feed(self.bot, self.dp, callback_query=make_callback(1, "vote_delete_yes"))
+        self.assertIsNone(voting.get_active())
+        stop = [m for m in FakeSession.sent if type(m).__name__ == "StopPoll"]
+        self.assertEqual(len(stop), 1)
+        self.assertEqual(stop[0].message_id, active["message_id"])
+        delete = [m for m in FakeSession.sent if type(m).__name__ == "DeleteMessage"]
+        self.assertEqual(len(delete), 1)
+        self.assertEqual(delete[0].chat_id, -100999)
+        self.assertEqual(delete[0].message_id, active["message_id"])
+        # результат не сохранён, жанр прежний
+        self.assertEqual(voting.get_chosen_genre(), "Детектив")
+        self.assertEqual(voting.get_result("genre")["counts"], [1, 0])
+
+        # нет активного — сообщаем
+        FakeSession.sent = []
+        await feed(self.bot, self.dp, callback_query=make_callback(1, "vote_delete"))
+        self.assertIn("Нет активного голосования", texts_of(FakeSession.sent)[-1])
+        FakeSession.sent = []
+        await feed(self.bot, self.dp, callback_query=make_callback(1, "vote_delete_yes"))
+        self.assertIn("Нет активного голосования", texts_of(FakeSession.sent)[-1])
+        # повторная отмена — нет активного
+        FakeSession.sent = []
+        await feed(self.bot, self.dp, callback_query=make_callback(1, "vote_delete_yes"))
+        self.assertIsNone(voting.get_active())
+        self.assertEqual([m for m in FakeSession.sent if type(m).__name__ == "DeleteMessage"], [])
+
+    async def test_delete_when_message_already_deleted(self):
+        self._seed_vote_books()
+        await feed(self.bot, self.dp, callback_query=make_callback(1, "vote_genre"))
+        with patch.object(runtime.bot, "delete_message", side_effect=RuntimeError("message to delete not found")):
+            await feed(self.bot, self.dp, callback_query=make_callback(1, "vote_delete_yes"))
+        self.assertIsNone(voting.get_active())
+        self.assertTrue(any("удалить опрос из группы не удалось" in t for t in texts_of(FakeSession.sent)))
+
+    async def test_restart_active_poll_creates_new_with_same_options(self):
+        self._seed_vote_books()
+        await feed(self.bot, self.dp, callback_query=make_callback(1, "vote_book"))
+        await feed(self.bot, self.dp, callback_query=make_callback(1, "votebook_any"))
+        old = voting.get_active()
+        self.assertIsNotNone(old)
+        self.assertEqual(old["type"], "book")
+        FakeSession.sent = []
+        await feed(self.bot, self.dp, callback_query=make_callback(1, "vote_restart"))
+        self.assertIn("Перезапустить голосование?", texts_of(FakeSession.sent)[-1])
+        buttons = self._last_kb()
+        self.assertEqual([b.callback_data for b in buttons], ["vote_restart_yes", "vote_menu"])
+        self.assertEqual(voting.get_active()["id"], old["id"])
+
+        FakeSession.sent = []
+        await feed(self.bot, self.dp, callback_query=make_callback(1, "vote_restart_yes"))
+        delete = [m for m in FakeSession.sent if type(m).__name__ == "DeleteMessage"]
+        self.assertEqual(len(delete), 1)
+        self.assertEqual(delete[0].message_id, old["message_id"])
+        polls = [m for m in FakeSession.sent if type(m).__name__ == "SendPoll"]
+        self.assertEqual(len(polls), 1)
+        self.assertEqual(polls[0].question, old["question"])
+        self.assertEqual(sorted(polls[0].options), sorted(o["text"] for o in old["options"]))
+        new = voting.get_active()
+        self.assertIsNotNone(new)
+        self.assertNotEqual(new["id"], old["id"])
+        self.assertNotEqual(new["poll_id"], old["poll_id"])
+        self.assertEqual(new["votes"], {})
+        self.assertEqual(new["options"], old["options"])
+
+        # без активного опроса
+        voting.clear_active()
+        FakeSession.sent = []
+        await feed(self.bot, self.dp, callback_query=make_callback(1, "vote_restart_yes"))
+        self.assertTrue(any("Нет активного голосования" in t for t in texts_of(FakeSession.sent)))
+        self.assertEqual([m for m in FakeSession.sent if type(m).__name__ == "SendPoll"], [])
 
     async def test_vote_book_without_genre_uses_all_unread_reviewed(self):
         """Жанр не выбран — сначала предупреждение и подтверждение, затем опрос по всем книгам."""

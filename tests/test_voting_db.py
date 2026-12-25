@@ -79,6 +79,18 @@ class VotingDbTests(unittest.TestCase):
         self.assertIsNone(voting.get_active())
         self.assertEqual(voting.get_book_of_month()["book_id"], b2)
 
+        # cancel_active: статус cancelled, не влияет на историю, возвращает опрос
+        voting.start_poll("genre", -100, 15, "p6", "Жанр?",
+                          [{"text": "Ужасы", "genre": "Ужасы"}, {"text": "Поэзия", "genre": "Поэзия"}])
+        cancelled = voting.cancel_active()
+        self.assertEqual(cancelled["question"], "Жанр?")
+        self.assertIsNone(voting.get_active())
+        self.assertIsNone(voting.cancel_active())
+        self.assertEqual(voting.get_chosen_genre(), "Детектив")
+        self.assertEqual(voting.get_result("genre")["question"], "Жанр?")  # последний завершённый
+        self.assertEqual(voting.get_result("genre")["counts"], [1, 1])
+        self.assertEqual(voting.get_book_of_month()["book_id"], b2)
+
     def test_foreign_key_sets_book_id_null_when_book_deleted(self):
         b = storage.add_suggestion("A", "Книга")
         voting.start_poll("book", -100, 1, "p1", "Книга?", [

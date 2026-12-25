@@ -128,6 +128,25 @@ def clear_active():
         conn.close()
 
 
+def cancel_active():
+    """Отменяет активное голосование (status='cancelled'), не записывая результат.
+
+    Отменённое голосование не попадает в историю, не меняет выбранный жанр
+    и книгу месяца. Возвращает отменённое голосование (как get_active) или None.
+    """
+    conn = _connect()
+    try:
+        row = _active_row(conn)
+        if row is None:
+            return None
+        poll = _poll_dict(conn, row)
+        conn.execute("UPDATE polls SET status = 'cancelled' WHERE id = ?", (row["id"],))
+        conn.commit()
+        return poll
+    finally:
+        conn.close()
+
+
 def start_poll(kind, chat_id, message_id, poll_id, question, options, thread_id=None):
     """Сохраняет созданный опрос как активный.
 

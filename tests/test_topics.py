@@ -270,7 +270,7 @@ class TopicTests(unittest.IsolatedAsyncioTestCase):
         await feed(self.bot, self.dp, callback_query=make_callback(1, "vote_menu", edits[0].text))
         back = [m for m in FakeSession.sent if type(m).__name__ == "EditMessageText"][-1]
         self.assertEqual(back.text, VOTING_MENU_TEXT)
-        self.assertEqual(len([b for row in back.reply_markup.inline_keyboard for b in row]), 6)
+        self.assertEqual(len([b for row in back.reply_markup.inline_keyboard for b in row]), 8)
 
     async def test_manual_topic_input_in_private_chat(self):
         await feed(self.bot, self.dp, callback_query=make_callback(1, "topics_manual_voting"))
