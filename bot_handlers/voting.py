@@ -125,6 +125,7 @@ async def _start_poll(reply, kind: str, question: str, options: list, scope: str
         if result:
             saved, users = result
             imported_line = f"\n🔁 Перенесено голосов: {saved} от {users} участник(ов)."
+        storage.clear_poll_snapshot()
     scope_line = f"\n📏 Книги: {scope}." if scope else ""
     where = f"в топик {thread_id}" if thread_id else "в группу"
     await say(
