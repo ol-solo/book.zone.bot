@@ -98,6 +98,12 @@ class StorageTests(unittest.TestCase):
         self.assertIsNone(storage.add_suggestion("фрэнк  герберт", "ДЮНА"))
         self.assertEqual(len(storage.list_books()), 1)
 
+    def test_duplicate_ignores_punctuation_and_yo(self):
+        """«Древний: Катастрофа» и «Древний. Катастрофа»; Тармашёв/Тармашев — один дубль."""
+        self.assertIsNotNone(storage.add_suggestion("Сергей Тармашёв", "Древний: Катастрофа"))
+        self.assertIsNone(storage.add_suggestion("Сергей Тармашев", "Древний. Катастрофа"))
+        self.assertEqual(len(storage.list_books()), 1)
+
     def test_migration_from_xlsx_once(self):
         from openpyxl import Workbook
         wb = Workbook()

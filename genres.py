@@ -53,7 +53,8 @@ _SYNONYMS = {
 # нормализованный синоним -> каноническое написание (из GENRES)
 _ALIAS = {}
 for _canon, _variants in _SYNONYMS.items():
-    _display = next((g for g in GENRES if norm(g) == _canon), _canon)
+    _canon_key = norm(_canon)
+    _display = next((g for g in GENRES if norm(g) == _canon_key), _canon)
     for _v in _variants:
         _ALIAS[norm(_v)] = _display
 
