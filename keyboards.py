@@ -164,23 +164,15 @@ def confirm_book_kb() -> InlineKeyboardMarkup:
     ])
 
 
-def voting_menu_kb(has_active: bool = False, has_snapshot: bool = False) -> InlineKeyboardMarkup:
-    rows = [
+def voting_menu_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="🗳 Голосование по жанру", callback_data="vote_genre")],
         [InlineKeyboardButton(text="📚 Голосование по книге месяца", callback_data="vote_book")],
         [InlineKeyboardButton(text="⏹ Завершить голосование", callback_data="vote_finish")],
         [InlineKeyboardButton(text="📊 Просмотр результатов", callback_data="vote_results")],
         [InlineKeyboardButton(text="📣 Объявление книги месяца", callback_data="vote_announce")],
         [InlineKeyboardButton(text="⚙️ Топики", callback_data="topics_menu")],
-    ]
-    if has_active:
-        rows.append([InlineKeyboardButton(
-            text="💾 Сохранить голоса для нового опроса",
-            callback_data="vote_snapshot_save")])
-    if has_snapshot:
-        rows.append([InlineKeyboardButton(text="🔁 Новый опрос с перенесёнными голосами",
-                                          callback_data="vote_import_votes")])
-    return InlineKeyboardMarkup(inline_keyboard=rows)
+    ])
 
 
 def choose_book_scope_kb(chosen_genre) -> InlineKeyboardMarkup:
@@ -201,14 +193,6 @@ def choose_book_scope_kb(chosen_genre) -> InlineKeyboardMarkup:
             [InlineKeyboardButton(text="❌ Отмена", callback_data="votebook_cancel")],
         ]
     return InlineKeyboardMarkup(inline_keyboard=rows)
-
-
-def vote_snapshot_after_finish_kb() -> InlineKeyboardMarkup:
-    """После завершения опроса: сохранить итоговые голоса для нового опроса."""
-    return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="💾 Сохранить голоса для нового опроса",
-                              callback_data="vote_snapshot_save")],
-    ])
 
 
 def tie_rerun_kb() -> InlineKeyboardMarkup:
