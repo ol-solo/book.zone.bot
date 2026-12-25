@@ -169,22 +169,23 @@ class BotFlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(getattr(answers[-1], "show_alert", False))
         self.assertFalse(storage.get_book(1)["read"])
 
-        # админ: кнопка есть, нажатие переносит книгу в «Прочитанные»
+        # админ: кнопки есть: «отметить прочитанной» и «удалить из библиотеки»
         FakeSession.sent = []
         await feed(self.bot, self.dp, callback_query=make_callback(1, "bookcard_1"))
         edit = [m for m in FakeSession.sent if type(m).__name__ == "EditMessageText"][-1]
         data = [b.callback_data for row in edit.reply_markup.inline_keyboard for b in row]
-        self.assertEqual(data, ["mark_read_1", "back_reading"])
+        self.assertEqual(data, ["mark_read_1", "del_book_1", "back_reading"])
 
         FakeSession.sent = []
         await feed(self.bot, self.dp, callback_query=make_callback(1, "mark_read_1"))
         self.assertTrue(storage.get_book(1)["read"])
         texts = texts_of(FakeSession.sent)
         self.assertTrue(any("отмечена прочитанной" in t for t in texts), texts)
-        # карточка перерисована без кнопки «прочитать», «назад» ведёт в прочитанные
+        # карточка перерисована без кнопки «прочитать», «назад» ведёт в прочитанные,
+        # а кнопка удаления остаётся у админа
         edit = [m for m in FakeSession.sent if type(m).__name__ == "EditMessageText"][-1]
         data = [b.callback_data for row in edit.reply_markup.inline_keyboard for b in row]
-        self.assertEqual(data, ["back_read"])
+        self.assertEqual(data, ["del_book_1", "back_read"])
         self.assertEqual(storage.list_books(read=False, reviewed=True), [])
         self.assertEqual([b["id"] for b in storage.list_books(read=True)], [1])
 
@@ -978,6 +979,57 @@ class BotFlowTests(unittest.IsolatedAsyncioTestCase):
         answers = [m for m in FakeSession.sent if type(m).__name__ == "AnswerCallbackQuery"]
         self.assertTrue(any(getattr(a, "show_alert", False) for a in answers))
 
+    async def test_admin_deletes_book_from_card_with_confirmation(self):
+        """Админ удаляет дубль из библиотеки: карточка → подтверждение → удаление."""
+        seed("Сергей Тармашев", "Древний. Катастрофа", reviewed=True)
+        # симулируем старую запись-дубль (появилась до ужесточения нормализации)
+        conn = storage._connect()
+        try:
+            conn.execute(
+                "INSERT INTO books (author, title, read, reviewed) VALUES (?, ?, 0, 1)",
+                ("Сергей Тармашёв", "Древний: Катастрофа"),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        self.assertEqual(len(storage.find_duplicates()), 1)
+        self.assertEqual(len(storage.list_books()), 2)
+        dup_id = storage.list_books()[-1]["id"]
+
+        # обычный участник не может удалить (кнопки нет и callback отклоняется)
+        await feed(self.bot, self.dp, callback_query=make_callback(3, "bookcard_1"))
+        edit = [m for m in FakeSession.sent if type(m).__name__ == "EditMessageText"][-1]
+        data = [b.callback_data for row in edit.reply_markup.inline_keyboard for b in row]
+        self.assertEqual(data, ["back_reading"])
+        await feed(self.bot, self.dp, callback_query=make_callback(3, "del_book_yes_1"))
+        answers = [m for m in FakeSession.sent if type(m).__name__ == "AnswerCallbackQuery"]
+        self.assertTrue(getattr(answers[-1], "show_alert", False))
+        self.assertEqual(len(storage.list_books()), 2)
+
+        # админ: нажатие «удалить» просит подтверждение и ничего не удаляет
+        FakeSession.sent = []
+        await feed(self.bot, self.dp, callback_query=make_callback(1, "del_book_1"))
+        edit = [m for m in FakeSession.sent if type(m).__name__ == "EditMessageText"][-1]
+        self.assertIn("Удалить книгу из библиотеки?", edit.text)
+        data = [b.callback_data for row in edit.reply_markup.inline_keyboard for b in row]
+        self.assertEqual(data, ["del_book_yes_1", "back_reading"])
+        self.assertEqual(len(storage.list_books()), 2)
+
+        # подтверждение удаляет дубль и показывает обновлённый список
+        FakeSession.sent = []
+        await feed(self.bot, self.dp, callback_query=make_callback(1, f"del_book_yes_{dup_id}"))
+        self.assertIsNone(storage.get_book(dup_id))
+        self.assertEqual([b["id"] for b in storage.list_books()], [1])
+        self.assertEqual(storage.find_duplicates(), [])
+        edit = [m for m in FakeSession.sent if type(m).__name__ == "EditMessageText"][-1]
+        self.assertIn("Удалено: Сергей Тармашёв — Древний: Катастрофа", edit.text)
+        self.assertIn("Для чтения (1)", edit.text)
+
+        # нажатие «удалить» без подтверждения ничего не удаляет
+        await feed(self.bot, self.dp, callback_query=make_callback(1, "del_book_1"))
+        await feed(self.bot, self.dp, callback_query=make_callback(1, "back_reading"))
+        self.assertIsNotNone(storage.get_book(1))
+
     async def test_manual_genre_rejects_unknown_and_accepts_button(self):
         seed("A", "Manual")
         with patch.object(gigachat_meta, "lookup_book", side_effect=gigachat_meta.GigaChatError("offline")):
@@ -1085,6 +1137,32 @@ class VoteTieTieTests(unittest.IsolatedAsyncioTestCase):
         polls = [m for m in FakeSession.sent if type(m).__name__ == "SendPoll"]
         self.assertEqual(len(polls), 2)  # первый опрос + переголосование
         self.assertEqual(sorted(polls[-1].options), ["A — Книга 1", "B — Книга 2"])
+
+    async def test_book_poll_dedupes_legacy_duplicate_entries(self):
+        """Старый дубль в базе не попадает в опрос дважды: остаётся одна карточка."""
+        seed("Сергей Тармашев", "Древний. Катастрофа", reviewed=True, genre="Фантастика",
+             pages=512)
+        conn = storage._connect()
+        try:
+            conn.execute(
+                "INSERT INTO books (author, title, genre, read, reviewed) "
+                "VALUES (?, ?, ?, 0, 1)",
+                ("Сергей Тармашёв", "Древний: Катастрофа", "Фантастика"),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        seed("Другая", "Книга", reviewed=True, genre="Фантастика")
+        voting.start_poll("genre", -100999, 1, "tg", "Жанр?",
+                          [{"text": "Фантастика", "genre": "Фантастика"},
+                           {"text": "Детектив", "genre": "Детектив"}])
+        voting.finish_poll([1, 0])
+        await feed(self.bot, self.dp, callback_query=make_callback(1, "vote_book"))
+        await feed(self.bot, self.dp, callback_query=make_callback(1, "votebook_genre"))
+        polls = [m for m in FakeSession.sent if type(m).__name__ == "SendPoll"]
+        self.assertEqual(len(polls), 1)
+        self.assertEqual(sorted(polls[0].options),
+                         ["Другая — Книга", "Сергей Тармашев — Древний. Катастрофа"])
 
     def _last_kb(self):
         kb_msg = [m for m in FakeSession.sent if type(m).__name__ == "SendMessage"

@@ -182,8 +182,40 @@ def _genre_label(genre):
     return f"«{genre}»" if genre else ""
 
 
+def _dedupe_candidates(books):
+    """Схлопывает дубли-записи одного произведения в опросе по книге.
+
+    Нормализация в базе уже не пропускает новые дубли, но в ней могут остаться
+    старые записи (например, «Тармашев — Древний. Катастрофа» и
+    «Тармашёв — Древний: Катастрофа»). В опрос берём одну карточку из группы,
+    предпочтительно более полную (с описанием/ссылкой).
+    """
+    groups = {}
+    order = []
+    for book in books:
+        key = (_norm_genre(book.get("author", "")), _norm_genre(book.get("title", "")))
+        if key not in groups:
+            groups[key] = []
+            order.append(key)
+        groups[key].append(book)
+    out = []
+    for key in order:
+        group = groups[key]
+        if len(group) == 1:
+            out.append(group[0])
+            continue
+        best = max(group, key=lambda b: (
+            bool(b.get("link")), bool(b.get("description")), int(b.get("pages") or 0),
+            -int(b.get("id") or 0),
+        ))
+        out.append(best)
+    return out
+
+
 async def _start_book_poll(reply: Message, genre):
-    candidates = _book_candidates(storage.list_books(read=False, reviewed=True), genre)
+    candidates = _dedupe_candidates(
+        _book_candidates(storage.list_books(read=False, reviewed=True), genre)
+    )
     has_genre = bool(genre)
     label = _genre_label(genre)
     if not candidates:

@@ -553,6 +553,40 @@ def add_suggestion(author, title, suggested_by="", path=None):
     return add_book(author, title, path=path, suggested_by=suggested_by)
 
 
+def delete_book(book_id, path=None):
+    """Удаляет книгу (только администратор вызывает из хендлера). True — удалена."""
+    if not isinstance(book_id, int) or isinstance(book_id, bool):
+        return False
+    conn = _connect(path)
+    try:
+        cur = conn.execute("DELETE FROM books WHERE id = ?", (book_id,))
+        conn.commit()
+        return cur.rowcount > 0
+    finally:
+        conn.close()
+
+
+def find_duplicates(path=None):
+    """Группы книг, считающихся одним произведением (совпадает norm(author)+norm(title)).
+
+    Возвращает список списков словарей-книг: [[book, book, ...], ...].
+    Нужно для ручного удаления дубля из базы: старые записи могли появиться
+    до ужесточения нормализации.
+    """
+    conn = _connect(path)
+    try:
+        rows = conn.execute("SELECT * FROM books ORDER BY id").fetchall()
+    finally:
+        conn.close()
+    groups = {}
+    for r in rows:
+        key = (_norm(r["author"]), _norm(r["title"]))
+        if not key[1]:
+            continue
+        groups.setdefault(key, []).append(_row_to_book(r))
+    return [g for g in groups.values() if len(g) > 1]
+
+
 def update_book(book_id, path=None, **fields):
     """Обновляет поля книги. Возвращает True, если книга найдена и изменена."""
     if not isinstance(book_id, int) or isinstance(book_id, bool):

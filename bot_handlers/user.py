@@ -110,7 +110,8 @@ async def show_book_card(callback: CallbackQuery):
     await callback.message.edit_text(
         formatters.format_book_card(row),
         reply_markup=keyboards.book_card_kb(
-            back_data, mark_read=is_admin and not row["read"], book_id=book_id))
+            back_data, mark_read=is_admin and not row["read"], book_id=book_id,
+            can_delete=is_admin))
 
 
 @private_router.callback_query(F.data.startswith("mark_read_"))
@@ -134,9 +135,71 @@ async def mark_book_read(callback: CallbackQuery):
     row = storage.get_book(book_id)
     await callback.message.edit_text(
         formatters.format_book_card(row),
-        reply_markup=keyboards.book_card_kb("back_read", mark_read=False),
+        reply_markup=keyboards.book_card_kb("back_read", mark_read=False,
+                                            book_id=book_id, can_delete=True),
     )
     await callback.message.answer("✅ Книга отмечена прочитанной и убрана из списка для чтения.")
+
+
+@private_router.callback_query(F.data.regexp(r"^del_book_\d+$"))
+async def delete_book_ask(callback: CallbackQuery):
+    """Админ нажал «🗑 Удалить из библиотеки» в карточке — спрашиваем подтверждение."""
+    if not runtime.is_bot_admin(callback.from_user.id):
+        await callback.answer(texts.ADMIN_ONLY_ACTION, show_alert=True)
+        return
+    if not claim_callback(callback):
+        await callback.answer()
+        return
+    try:
+        book_id = int(callback.data.split("_", 2)[2])
+    except (IndexError, ValueError):
+        await callback.answer("Книга не найдена.", show_alert=True)
+        return
+    row = storage.get_book(book_id)
+    if row is None:
+        await callback.answer("Книга не найдена.", show_alert=True)
+        return
+    await callback.answer()
+    back_data = "back_read" if row["read"] else "back_reading"
+    await callback.message.edit_text(
+        f"🗑 Удалить книгу из библиотеки?\n\n"
+        f"📘 {row['title']}\n✍️ {row['author'] or '—'}\n\n"
+        f"Это действие нельзя отменить. Используйте для дублей и ошибочных записей.",
+        reply_markup=keyboards.confirm_delete_kb(book_id, back_data),
+    )
+
+
+@private_router.callback_query(F.data.regexp(r"^del_book_yes_\d+$"))
+async def delete_book_confirm(callback: CallbackQuery):
+    """Подтверждённое удаление книги (только админ)."""
+    if not runtime.is_bot_admin(callback.from_user.id):
+        await callback.answer(texts.ADMIN_ONLY_ACTION, show_alert=True)
+        return
+    if not claim_callback(callback):
+        await callback.answer()
+        return
+    try:
+        book_id = int(callback.data.split("_", 3)[3])
+    except (IndexError, ValueError):
+        await callback.answer("Книга не найдена.", show_alert=True)
+        return
+    row = storage.get_book(book_id)
+    if row is None or not storage.delete_book(book_id):
+        await callback.answer("Книга не найдена.", show_alert=True)
+        return
+    await callback.answer("🗑 Книга удалена")
+    label = f"{row['author']} — {row['title']}" if row["author"] else row["title"]
+    back_data = "back_read" if row["read"] else "back_reading"
+    if back_data == "back_read":
+        books, title = storage.list_books(read=True), _READ_TITLE
+    else:
+        books, title = storage.list_books(read=False, reviewed=True), _READING_TITLE
+    if not books:
+        await callback.message.edit_text(f"🗑 Удалено: {label}\n\n📭 Список пуст.")
+        return
+    text, kb = _list_payload(books, title, 0,
+                             keyboards.book_list_page_kb if back_data == "back_read" else None)
+    await callback.message.edit_text(f"🗑 Удалено: {label}\n\n{text}", reply_markup=kb)
 
 
 @private_router.callback_query(F.data.in_(["back_reading", "back_read"]))

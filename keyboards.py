@@ -75,14 +75,27 @@ def book_list_page_kb(books, page: int = 0, pages: int = 1) -> InlineKeyboardMar
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def book_card_kb(back_data: str, mark_read: bool = False, book_id=None) -> InlineKeyboardMarkup:
-    """Кнопка «назад» + для админа — «отметить прочитанной» (если книга ещё в списке для чтения)."""
+def book_card_kb(back_data: str, mark_read: bool = False, book_id=None,
+                 can_delete: bool = False) -> InlineKeyboardMarkup:
+    """Кнопка «назад» + для админа — «отметить прочитанной» (если книга ещё в списке для чтения)
+    и «удалить из библиотеки» (чистка дублей)."""
     rows = []
     if mark_read and book_id is not None:
         rows.append([InlineKeyboardButton(text="✅ Отметить прочитанной",
                                           callback_data=f"mark_read_{book_id}")])
+    if can_delete and book_id is not None:
+        rows.append([InlineKeyboardButton(text="🗑 Удалить из библиотеки",
+                                          callback_data=f"del_book_{book_id}")])
     rows.append([InlineKeyboardButton(text="← Назад к списку", callback_data=back_data)])
     return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def confirm_delete_kb(book_id, back_data: str) -> InlineKeyboardMarkup:
+    """Подтверждение удаления книги из библиотеки (защита от случайного нажатия)."""
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🗑 Да, удалить", callback_data=f"del_book_yes_{book_id}")],
+        [InlineKeyboardButton(text="← Отмена", callback_data=back_data)],
+    ])
 
 
 def review_list_kb(pending, page: int = 0, pages: int = 1) -> InlineKeyboardMarkup:

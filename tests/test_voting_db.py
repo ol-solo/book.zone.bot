@@ -94,6 +94,18 @@ class VotingDbTests(unittest.TestCase):
             conn.close()
         self.assertEqual(voting.get_book_of_month(), {"author": "A", "title": "Книга", "book_id": None})
 
+    def test_delete_book_removes_it_and_clears_poll_reference(self):
+        b = storage.add_suggestion("A", "Книга")
+        voting.start_poll("book", -100, 1, "p1", "Книга?", [
+            {"text": "A — Книга", "book_id": b, "author": "A", "title": "Книга"},
+            {"text": "Другая"},
+        ])
+        voting.finish_poll([1, 0])
+        self.assertTrue(storage.delete_book(b))
+        self.assertFalse(storage.delete_book(b))
+        self.assertIsNone(storage.get_book(b))
+        self.assertEqual(voting.get_book_of_month()["book_id"], None)
+
     def test_multiple_votes_per_user(self):
         """Мультивыбор: один участник может выбрать несколько вариантов."""
         voting.start_poll("genre", -100, 20, "pm", "Жанр?",
