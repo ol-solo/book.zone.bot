@@ -1230,6 +1230,19 @@ class VoteTieTieTests(unittest.IsolatedAsyncioTestCase):
         polls = [m for m in FakeSession.sent if type(m).__name__ == "SendPoll"]
         self.assertEqual(len(polls), 2)  # первый опрос + переголосование
         self.assertEqual(sorted(polls[-1].options), ["A — Книга 1", "B — Книга 2"])
+        # в обычном опросе мультивыбор, в переголосовании — только один вариант
+        self.assertTrue(polls[0].allows_multiple_answers)
+        self.assertFalse(polls[-1].allows_multiple_answers)
+        self.assertTrue(any("только один вариант" in t for t in texts_of(FakeSession.sent)))
+        # переголосование завершается с единственным победителем
+        active = voting.get_active()
+        await feed(self.bot, self.dp, poll_answer={
+            "poll_id": active["poll_id"], "option_ids": [1],
+            "user": {"id": 3, "is_bot": False, "first_name": "Аня"},
+        })
+        FakeSession.poll_counts = [0, 1]
+        await feed(self.bot, self.dp, callback_query=make_callback(1, "vote_finish"))
+        self.assertEqual(voting.get_book_of_month()["title"], "Книга 2")
 
     async def test_book_poll_dedupes_legacy_duplicate_entries(self):
         """Старый дубль в базе не попадает в опрос дважды: остаётся одна карточка."""

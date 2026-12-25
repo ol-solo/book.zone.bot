@@ -67,10 +67,12 @@ def _book_candidates(books, genre=""):
     return [book for book in books if _norm_genre(book["genre"]) in keys]
 
 
-async def _start_poll(reply, kind: str, question: str, options: list, scope: str = ""):
+async def _start_poll(reply, kind: str, question: str, options: list, scope: str = "",
+                      multiple: bool = True):
     """reply — Message из чата (команда или callback), куда ответить об ошибке/успехе.
 
     scope — пояснение к вариантам (например, «без жанра» или «в жанре «Фантастика»»).
+    multiple — можно ли выбрать несколько вариантов (False — только один).
     """
     async def say(text):
         await reply.answer(text)
@@ -92,7 +94,7 @@ async def _start_poll(reply, kind: str, question: str, options: list, scope: str
             question=question,
             options=[o["text"] for o in options],
             is_anonymous=False,
-            allows_multiple_answers=True,
+            allows_multiple_answers=multiple,
             **thread_kwargs(thread_id),
         )
     except TelegramBadRequest as e:
@@ -117,10 +119,12 @@ async def _start_poll(reply, kind: str, question: str, options: list, scope: str
                       options, thread_id=thread_id)
     scope_line = f"\n📏 Книги: {scope}." if scope else ""
     where = f"в топик {thread_id}" if thread_id else "в группу"
+    choice_line = ("Можно выбрать несколько вариантов." if multiple
+                   else "Можно выбрать только один вариант.")
     await say(
         f"🗳 Голосование отправлено {where}: {question}\n"
         f"Вариантов: {len(options)}.{scope_line}\n"
-        f"Можно выбрать несколько вариантов.\n"
+        f"{choice_line}\n"
         f"Итоги — кнопкой «⏹ Завершить голосование»."
     )
 
@@ -339,7 +343,7 @@ async def rerun_book_tie(callback: CallbackQuery):
         })
     question = f"Переголосование: какую книгу читаем в {_next_month_name()}?"
     await _start_poll(callback.message, "book", question, options,
-                      scope="между лидерами ничьей")
+                      scope="между лидерами ничьей", multiple=False)
 
 
 async def _view_results(reply: Message):
